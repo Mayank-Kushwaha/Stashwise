@@ -251,7 +251,7 @@ body.asking .search{visibility:hidden}
   #scrim[hidden]{display:none!important}
   .dhead{align-items:center;justify-content:space-between;padding:12px 10px 8px 16px;border-bottom:1px solid var(--bd)}
   .dhead .brand{width:auto}.dhead .brand span{display:inline}
-  .dfoot{padding:10px;border-top:1px solid var(--bd)}.dfoot .btn{width:100%;justify-content:flex-start}
+  .dfoot{padding:10px;border-top:1px solid var(--bd);flex-direction:column;gap:6px}.dfoot .btn{width:100%;justify-content:flex-start}
   .it{height:40px}
   main{padding:16px 12px 40px}
   h1{font-size:18px}
