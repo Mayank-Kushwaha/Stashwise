@@ -34,7 +34,7 @@ function reelCard(r) {
   const due = r.reminder_date ? `<span class="chip due">${ic('clock')} ${new Date(r.reminder_date + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>` : '';
   const pend = r.pend ? `<span class="chip pend">Analysing…</span>` : '';
   return `<article class="rcard" data-id="${esc(r.id)}">
-    ${r.thumb ? `<div class="rpv"><img src="${esc(r.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.closest('.rpv').remove()"></div>` : ''}
+    ${r.thumb ? `<div class="rpv"><img src="${esc(r.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></div>` : ''}
     <div class="rbody">
       <div class="rh">
         <span class="rcat ${cat.color}">${cat.label}</span>${due}${pend}
@@ -80,6 +80,9 @@ export function init(toast) {
     curCat = b.dataset.rcat;
     render();
   });
+  $('#reelCards').addEventListener('error', e => {
+    if (e.target.tagName === 'IMG' && e.target.closest('.rpv')) e.target.closest('.rpv').remove();
+  }, true);
   $('#reelCards').addEventListener('click', async e => {
     const del = e.target.closest('[data-rdel]');
     if (del) { if (!confirm('Delete this reel?')) return; await deleteReel(del.dataset.rdel); await render(); toast('Deleted'); return; }

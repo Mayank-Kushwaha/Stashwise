@@ -21,8 +21,8 @@ async function saveTab(tab) {
   if (tab.incognito) return mark(tab.id, '✕', '#dc2626');
   mark(tab.id, '…', '#6366f1');
   try {
-    // tab.url may be undefined in MV3 service workers even with activeTab; always read it from the tab object.
-    const url = tab.url || (await X.tabs.get(tab.id).catch(() => ({}))).url || '';
+    // Both /reel/ and /reels/ appear in the wild; normalise to /reels/ before checking.
+    const url = (tab.url || (await X.tabs.get(tab.id).catch(() => ({}))).url || '').replace(/\/reel\//, '/reels/');
     const cfg = await getCfg();
     if (isReel(url)) {
       const [{ result }] = await X.scripting.executeScript({ target: { tabId: tab.id }, func: extractReel });

@@ -8,8 +8,9 @@ import { enc } from './vec.js';
 import { parseJson } from './util.js';
 
 // ---- Reel ID ----------------------------------------------------------------
-const reelIdOf = url => url.match(/\/reel\/([A-Za-z0-9_-]+)/)?.[1] || null;
-export const isReel = url => /instagram\.com\/(reel|p)\//.test(url);
+// Instagram uses both /reel/ (singular) and /reels/ (plural) in the wild.
+const reelIdOf = url => url.match(/\/reels?\/([A-Za-z0-9_-]+)/)?.[1] || null;
+export const isReel = url => /instagram\.com\/reels?\//.test(url);
 
 // ---- Schema -----------------------------------------------------------------
 const S_STR = { type: 'string' };
@@ -73,10 +74,8 @@ export async function deleteReel(id) {
 
 // ---- Extractor (injected into the tab) ----------------------------------------
 export function extractReel() {
-  // Instagram caption: usually in [data-testid=post-comment-root] or article tag or meta description
   const meta  = n => document.querySelector(`meta[property="${n}"],meta[name="${n}"]`)?.content || '';
   const caption = (() => {
-    // Try multiple caption containers that Instagram uses (they change their DOM frequently).
     const sel = [
       '[data-testid=post-comment-root] span',
       'article h1',
@@ -89,13 +88,15 @@ export function extractReel() {
   })();
   const thumb = meta('og:image') || '';
   const by    = document.querySelector('a.x1i10hfl[href^="/"]')?.innerText?.trim() || meta('og:title').split(' ')?.[0] || '';
-  const reelId = location.href.match(/\/reel\/([A-Za-z0-9_-]+)/)?.[1] || '';
-  return { url: location.href, caption, thumb, by, reelId };
+  // Both /reel/ and /reels/ appear in the wild; normalise to /reels/ for consistency.
+  const url   = location.href.replace(/\/reel\//, '/reels/');
+  const reelId = url.match(/\/reels?\/([A-Za-z0-9_-]+)/)?.[1] || '';
+  return { url, caption, thumb, by, reelId };
 }
 
 // ---- Save ----------------------------------------------------------------
 export async function saveReel(raw, c) {
-  const url  = normUrl(raw.url || raw);
+  const url  = normUrl((raw.url || raw).replace(/\/reel\//, '/reels/'));
   if (!url) return { st: 'bad' };
   const id   = await idOf(url);
   const map  = await getReels();
