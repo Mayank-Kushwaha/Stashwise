@@ -1,5 +1,6 @@
 // Dashboard. Runs as the extension's full-tab page and as the mobile PWA (same code).
 import { X, esc, host, tc, clip, normUrl } from '../core/util.js';
+import { isReel } from '../core/reels.js';
 import { get, set, getCfg, saveCfg } from '../core/kv.js';
 import { S, tx, live, put, persist, push, sync } from '../core/store.js';
 import { index } from '../core/topics.js';
@@ -9,6 +10,7 @@ import * as G from '../core/gist.js';
 import { embed, gen } from '../core/ai.js';
 import * as IM from '../core/images.js';
 import * as W from '../core/watch.js';
+import * as RV from './reels-view.js';
 
 const $ = s => document.querySelector(s);
 // f = special sidebar filter: '' | pend (waiting for AI) | watch (watched) | iss (address issues)
@@ -386,10 +388,13 @@ $('#q').oninput = () => search(false);
 document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
   st.view = b.dataset.v;
   document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b));
-  $('#lib').hidden = st.view !== 'lib';
-  $('#ask').hidden = st.view !== 'ask';
+  $('#lib').hidden    = st.view !== 'lib';
+  $('#ask').hidden    = st.view !== 'ask';
+  $('#reels').hidden  = st.view !== 'reels';
   document.body.classList.toggle('asking', st.view === 'ask');
+  document.body.classList.toggle('reeling', st.view === 'reels');
   if (st.view === 'ask' && matchMedia('(hover:hover)').matches) $('#aq').focus();
+  if (st.view === 'reels') RV.render();
 });
 $('#af').onsubmit = e => { e.preventDefault(); const q = $('#aq').value.trim(); if (q) doAsk(q); };
 $('#add').onclick = () => $('#dAdd').showModal();
@@ -554,8 +559,16 @@ $('#reUndo').onclick = async () => {
   const c = await getCfg();
   const sh = new URLSearchParams(location.search);
   const shared = (sh.get('url') || sh.get('text') || '').match(/https?:\/\/\S+/)?.[0];
-  if (shared) { history.replaceState(null, '', location.pathname); $('#fAdd').elements.u.value = shared; $('#dAdd').showModal(); }
-  else if (!c.gh || !c.gem) openSettings();
+  if (shared) {
+    history.replaceState(null, '', location.pathname);
+    if (isReel(shared)) {
+      const R = await import('../core/reels.js');
+      await R.saveReel({ url: shared, caption: '', thumb: '', by: '', reelId: '' }, await getCfg());
+      document.querySelector('[data-v=reels]').click();
+    } else { $('#fAdd').elements.u.value = shared; $('#dAdd').showModal(); }
+  } else if (!c.gh || !c.gem) openSettings();
+  RV.init(toast);
+  RV.init(toast);
   doSync();
   setInterval(() => document.visibilityState === 'visible' && doSync(), 5 * 60e3);
   let last = Date.now();

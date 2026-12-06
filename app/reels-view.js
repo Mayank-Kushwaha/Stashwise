@@ -1,0 +1,108 @@
+// Reels dashboard view: renders the Reels tab and handles all its interactions.
+import { esc, host, clip, normUrl } from '../core/util.js';
+import { getCfg } from '../core/kv.js';
+import { saveReel, listReels, getReels, deleteReel, dueSoon, isReel } from '../core/reels.js';
+
+const ic = n => `<svg><use href="#i-${n}"/></svg>`;
+const safe = u => /^https?:\/\//i.test(u) ? esc(u) : '#';
+const $ = s => document.querySelector(s);
+
+const CATS = {
+  all:      { label: 'All reels',       icon: 'grid',    color: '' },
+  jobs:     { label: 'Jobs & Hiring',   icon: 'brief',   color: 'job'  },
+  websites: { label: 'Websites & Apps', icon: 'grid',    color: 'web'  },
+  event:    { label: 'Events',          icon: 'clock',   color: 'ev'   },
+  movies:   { label: 'Movies & Shows',  icon: 'film',    color: 'mov'  },
+  random:   { label: 'Fun & Random',    icon: 'spark',   color: 'rnd'  },
+  due:      { label: 'Due soon',        icon: 'alert',   color: 'due'  },
+};
+
+const TYPC = { website: '#3b82f6', app: '#8b5cf6', job: '#f59e0b', movie: '#10b981', event: '#ef4444', company: '#6366f1' };
+
+function entityCard(e) {
+  const col = TYPC[e.type] || '#6b7280';
+  const href = e.url_hint ? safe(e.url_hint.startsWith('http') ? e.url_hint : 'https://' + e.url_hint) : null;
+  return `<div class="ent" style="border-left:3px solid ${col}">
+    <div class="enth"><span class="etag">${esc(e.type)}</span><b>${esc(e.name)}</b>${href ? `<a class="elink" href="${href}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(e.name)}">${ic('link')}</a>` : ''}</div>
+    ${e.note ? `<p class="enote">${esc(e.note)}</p>` : ''}
+    ${href ? `<div class="esave"><button class="btn ghost sm" data-entsave="${esc(e.url_hint)}" data-entname="${esc(e.name)}">Save to library</button></div>` : ''}
+  </div>`;
+}
+
+function reelCard(r) {
+  const cat = CATS[r.category] || CATS.random;
+  const due = r.reminder_date ? `<span class="chip due">${ic('clock')} ${new Date(r.reminder_date + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>` : '';
+  const pend = r.pend ? `<span class="chip pend">Analysing…</span>` : '';
+  return `<article class="rcard" data-id="${esc(r.id)}">
+    ${r.thumb ? `<div class="rpv"><img src="${esc(r.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.closest('.rpv').remove()"></div>` : ''}
+    <div class="rbody">
+      <div class="rh">
+        <span class="rcat ${cat.color}">${cat.label}</span>${due}${pend}
+        <span class="racts">
+          <a class="ib sm" href="${safe(r.url)}" target="_blank" rel="noopener noreferrer" title="Open reel">${ic('link')}</a>
+          <button class="ib sm del" data-rdel="${esc(r.id)}" title="Delete">${ic('trash')}</button>
+        </span>
+      </div>
+      <h3 class="rtitle">${esc(r.title || 'Reel')}</h3>
+      ${r.by ? `<p class="rby">@${esc(r.by)}</p>` : ''}
+      ${r.summary ? `<p class="rsumm">${esc(r.summary)}</p>` : ''}
+      ${r.caption ? `<details class="rcap"><summary>Caption</summary><p>${esc(clip(r.caption, 400))}</p></details>` : ''}
+      ${r.entities?.length ? `<div class="ents">${r.entities.map(entityCard).join('')}</div>` : ''}
+      ${r.tags?.length ? `<div class="tg">${r.tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
+    </div>
+  </article>`;
+}
+
+let curCat = 'all';
+let reelsMap = {};
+
+export async function render() {
+  reelsMap = await getReels();
+  const all = Object.values(reelsMap);
+  const dueList = dueSoon(reelsMap);
+  const filter = r => curCat === 'all' ? true : curCat === 'due' ? !!r.reminder_date : r.category === curCat;
+  const rows = all.filter(filter).sort((a, b) => b.ts - a.ts);
+  const counts = {};
+  for (const k of Object.keys(CATS)) counts[k] = k === 'all' ? all.length : k === 'due' ? dueList.length : all.filter(r => r.category === k).length;
+  $('#reelsSide').innerHTML = Object.entries(CATS).map(([k, v]) => `<button class="it${curCat === k ? ' on' : ''}${k === 'due' && dueList.length ? ' warn' : ''}" data-rcat="${k}">${ic(v.icon)}<span>${v.label}</span><i>${counts[k]}</i></button>`).join('');
+  const title = CATS[curCat]?.label || 'All reels';
+  $('#reelsVt').textContent = title;
+  $('#reelsVs').textContent = `${rows.length} ${rows.length === 1 ? 'reel' : 'reels'}`;
+  $('#reelsDue').hidden = !dueList.length;
+  if (dueList.length) $('#reelsDueTxt').textContent = `${dueList.length} upcoming ${dueList.length === 1 ? 'reminder' : 'reminders'} this week`;
+  $('#reelCards').innerHTML = rows.length ? rows.map(reelCard).join('') : `<div class="empty"><span class="badge">${ic('film')}</span><h3>No reels yet</h3><p>On Instagram, click the extension toolbar icon or right-click → "Save reel". On the phone, use the Share menu.</p></div>`;
+}
+
+export function init(toast) {
+  $('#reelsSide').addEventListener('click', e => {
+    const b = e.target.closest('[data-rcat]');
+    if (!b) return;
+    curCat = b.dataset.rcat;
+    render();
+  });
+  $('#reelCards').addEventListener('click', async e => {
+    const del = e.target.closest('[data-rdel]');
+    if (del) { if (!confirm('Delete this reel?')) return; await deleteReel(del.dataset.rdel); await render(); toast('Deleted'); return; }
+    const sv = e.target.closest('[data-entsave]');
+    if (sv) {
+      const url = normUrl(sv.dataset.entsave.startsWith('http') ? sv.dataset.entsave : 'https://' + sv.dataset.entsave);
+      if (!url) return toast('Not a valid address');
+      const { saveUrl } = await import('../core/save.js');
+      const c = await getCfg();
+      toast('Saving to library…');
+      const r = await saveUrl(url, c).catch(() => ({ st: 'bad' }));
+      toast({ ok: 'Saved to library', dup: 'Already in library', denied: 'Blocked', bad: 'Not a valid address' }[r.st] || 'Done');
+    }
+  });
+  $('#reelsAdd').addEventListener('submit', async e => {
+    e.preventDefault();
+    const inp = $('#reelsUrl'), url = inp.value.trim();
+    inp.value = '';
+    if (!isReel(url)) return toast('Paste an instagram.com/reel/… link');
+    const c = await getCfg();
+    toast('Saving reel…');
+    const r = await saveReel({ url, caption: '', thumb: '', by: '', reelId: '' }, c);
+    toast({ ok: 'Saved. Analysing…', dup: 'Already saved', bad: 'Not a valid reel link' }[r.st] || 'Done');
+    if (r.st === 'ok') await render();
+  });
+}
