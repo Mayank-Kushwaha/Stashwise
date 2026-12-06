@@ -45,10 +45,15 @@ export const tx = f => {
 
 export async function markReelsDirty() {
   // Called by reels.js after saving/deleting a reel so the next push() uploads rl-<dev>.json.
-  // We piggy-back on S.mine.dirty which is already the push trigger.
   if (S.mine.dirty) S.mine.dirty.rl = 1;
   else S.mine.dirty = { bm: 0, vec: 0, rl: 1 };
+  await persist();
 }
+export const setReelsDirty = () => tx(async () => {
+  if (S.mine.dirty) S.mine.dirty.rl = 1;
+  else S.mine.dirty = { bm: 0, vec: 0, rl: 1 };
+  await persist();
+});
 export function put(rec, v) {
   S.bm[rec.id] = S.mine.bm[rec.id] = rec;
   if (rec.del) { delete S.vec[rec.id]; delete S.mine.vec[rec.id]; }
@@ -76,10 +81,12 @@ export async function push() {
     const id = await ensureGist(c), files = {};
     if (d.bm) files[`bm-${S.dev}.json`] = { content: JSON.stringify(Object.values(S.mine.bm)) };
     if (d.vec) files[`vec-${S.dev}.json`] = { content: JSON.stringify({ m: model(c), v: S.mine.vec }) };
+    // Always upload the reel file when dirty flag is set; reels use their own kv key not S.mine.
     if (d.rl) {
       const reels = await getReelsLocal();
       files[`rl-${S.dev}.json`] = { content: JSON.stringify(Object.values(reels)) };
     }
+    if (!Object.keys(files).length) { S.mine.dirty = null; await persist(); return false; }
     await G.patch(c.gh, id, files);
     S.mine.dirty = null;
     await persist();
