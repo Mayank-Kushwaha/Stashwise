@@ -1,8 +1,20 @@
-// Local state + Gist sync. Each device writes only its own files (bm-<dev>.json, vec-<dev>.json),
-// so devices never overwrite each other; readers merge all files (newest record wins).
+// Local state + Gist sync. Each device writes its own files (bm/vec/rl-<dev>.json).
 import { get, set, getCfg, saveCfg } from './kv.js';
 import * as G from './gist.js';
 import { merge } from './merge.js';
+
+// ---- Reel sync helpers -------------------------------------------------------
+// Reels use a simple "newest u wins" merge with del=1 tombstones, same pattern as bookmarks.
+async function getReelsLocal() { return await get('reels') || {}; }
+async function setReelsLocal(m) { await set({ reels: m }); }
+
+function mergeReels(incoming, local) {
+  const out = { ...local };
+  for (const r of incoming) {
+    if (!out[r.id] || r.u > out[r.id].u) out[r.id] = r;
+  }
+  return out;
+}
 
 export const S = { bm: {}, vec: {}, q: {}, mine: { bm: {}, vec: {}, dirty: null }, etag: null, ver: null, dev: null };
 export const live = () => Object.values(S.bm).filter(b => !b.del);
@@ -31,7 +43,12 @@ export const tx = f => {
   return r;
 };
 
-/** Write a record (and optional vector [u,str]) locally and mark for upload. Call inside tx, then persist(). */
+export async function markReelsDirty() {
+  // Called by reels.js after saving/deleting a reel so the next push() uploads rl-<dev>.json.
+  // We piggy-back on S.mine.dirty which is already the push trigger.
+  if (S.mine.dirty) S.mine.dirty.rl = 1;
+  else S.mine.dirty = { bm: 0, vec: 0, rl: 1 };
+}
 export function put(rec, v) {
   S.bm[rec.id] = S.mine.bm[rec.id] = rec;
   if (rec.del) { delete S.vec[rec.id]; delete S.mine.vec[rec.id]; }
@@ -59,6 +76,10 @@ export async function push() {
     const id = await ensureGist(c), files = {};
     if (d.bm) files[`bm-${S.dev}.json`] = { content: JSON.stringify(Object.values(S.mine.bm)) };
     if (d.vec) files[`vec-${S.dev}.json`] = { content: JSON.stringify({ m: model(c), v: S.mine.vec }) };
+    if (d.rl) {
+      const reels = await getReelsLocal();
+      files[`rl-${S.dev}.json`] = { content: JSON.stringify(Object.values(reels)) };
+    }
     await G.patch(c.gh, id, files);
     S.mine.dirty = null;
     await persist();
@@ -74,13 +95,20 @@ export async function sync() {
     const id = await ensureGist(c);
     const r = await G.get(c.gh, id, S.etag);
     if (r.notModified) return { changed: false };
-    const bms = [], vfs = [];
+    const bms = [], vfs = [], rls = [];
     for (const [n, f] of Object.entries(r.data.files)) {
-      if (!/^(bm|vec)-[\w-]+\.json$/.test(n)) continue;
+      if (!/^(bm|vec|rl)-[\w-]+\.json$/.test(n)) continue;
       try {
         const j = JSON.parse(f.truncated ? await G.raw(f.raw_url) : f.content);
-        n.startsWith('bm') ? bms.push(...j) : vfs.push(j);
+        if (n.startsWith('bm')) bms.push(...j);
+        else if (n.startsWith('vec')) vfs.push(j);
+        else if (n.startsWith('rl')) rls.push(...j);
       } catch { /* skip a corrupt file */ }
+    }
+    if (rls.length) {
+      const local = await getReelsLocal();
+      const merged = mergeReels(rls, local);
+      await setReelsLocal(merged);
     }
     const m = merge([...bms, ...Object.values(S.mine.bm)], [...vfs, { m: model(c), v: S.mine.vec }], model(c));
     S.bm = m.bm; S.vec = m.vec; S.etag = r.etag;

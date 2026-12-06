@@ -29,12 +29,13 @@ test('isReel detects both /reel/ and /reels/ variants', () => {
   assert.ok(!R.isReel('https://react.dev'));
 });
 
+const c = { gem: 'key', gen: 'gemini-3.5-flash-lite', emb: 'gemini-embedding-2', dim: 768, gh: '', gist: '' };
 test('two different reels get distinct IDs and can both be saved', async () => {
   const urls = [
     { url: 'https://www.instagram.com/reels/DgmOnzkzUL1/', reelId: 'DgmOnzkzUL1', caption: 'First reel', thumb: '', by: 'user1' },
     { url: 'https://www.instagram.com/reels/DqkI3_CZStQB/', reelId: 'DqkI3_CZStQB', caption: 'Second reel', thumb: '', by: 'user2' },
   ];
-  const c = { gem: 'key', gen: 'gemini-3.5-flash-lite', emb: 'gemini-embedding-2', dim: 768 };
+  const c = { gem: 'key', gen: 'gemini-3.5-flash-lite', emb: 'gemini-embedding-2', dim: 768, gh: '', gist: '' };
   for (const raw of urls) {
     const r = await R.saveReel(raw, c);
     assert.equal(r.st, 'ok', `Expected ok for ${raw.url} but got ${r.st}`);
@@ -44,7 +45,7 @@ test('two different reels get distinct IDs and can both be saved', async () => {
 });
 
 test('/reel/ and /reels/ pointing to the same ID are deduped', async () => {
-  const c = { gem: 'key', gen: 'gemini-3.5-flash-lite', emb: 'gemini-embedding-2', dim: 768 };
+  const c = { gem: 'key', gen: 'gemini-3.5-flash-lite', emb: 'gemini-embedding-2', dim: 768, gh: '', gist: '' };
   const r1 = await R.saveReel({ url: 'https://www.instagram.com/reel/UNIQUE99/', caption: 'x', thumb: '', by: '' }, c);
   assert.equal(r1.st, 'ok');
   const r2 = await R.saveReel({ url: 'https://www.instagram.com/reels/UNIQUE99/', caption: 'x', thumb: '', by: '' }, c);
@@ -52,7 +53,7 @@ test('/reel/ and /reels/ pointing to the same ID are deduped', async () => {
 });
 
 test('saveReel marks pending and clears it after enrich', async () => {
-  const c = { gem: 'key', gen: 'gemini-3.5-flash-lite', emb: 'gemini-embedding-2', dim: 768 };
+  const c = { gem: 'key', gen: 'gemini-3.5-flash-lite', emb: 'gemini-embedding-2', dim: 768, gh: '', gist: '' };
   const r = await R.saveReel({ url: 'https://www.instagram.com/reels/NEWREEL1/', caption: 'AI test', thumb: '', by: '' }, c);
   assert.equal(r.st, 'ok');
   // enrichReel is called inside saveReel but runs after it returns; wait for it.

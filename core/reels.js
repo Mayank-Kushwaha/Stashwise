@@ -3,6 +3,7 @@
 import { clip, normUrl, idOf, esc } from './util.js';
 import { getCfg, get as kvGet, set as kvSet } from './kv.js';
 import { gen } from './ai.js';
+import { markReelsDirty, tx, persist, push } from './store.js';
 
 // ---- Reel ID ----------------------------------------------------------------
 // Instagram uses both /reel/ (singular) and /reels/ (plural) in the wild.
@@ -59,8 +60,11 @@ async function saveReels(map)     { await kvSet({ reels: map }); }
 
 export async function deleteReel(id) {
   const map = await getReels();
-  delete map[id];
+  if (!map[id]) return;
+  map[id] = { id, del: 1, u: Date.now() }; // tombstone so deletion syncs
   await saveReels(map);
+  await tx(async () => { await markReelsDirty(); await persist(); });
+  push().catch(() => {});
 }
 
 // ---- Extractor (injected into the tab) ----------------------------------------
@@ -96,7 +100,8 @@ export async function saveReel(raw, c) {
   const rec  = { id, url, reelId: raw.reelId || reelIdOf(url) || '', caption: clip(raw.caption || '', 2000), thumb: raw.thumb || '', by: raw.by || '', ts: now, u: now, pend: 1, category: 'random', title: 'Reel', summary: '', entities: [], tags: [], reminder_date: '' };
   map[id] = rec;
   await saveReels(map);
-  enrichReel(id, c).catch(() => {});
+  await tx(async () => { await markReelsDirty(); await persist(); });
+  push().catch(() => {});
   return { st: 'ok', id };
 }
 
@@ -127,6 +132,8 @@ export async function enrichReel(id, c) {
   r.u = Date.now();
   map[id] = r;
   await saveReels(map);
+  await tx(async () => { await markReelsDirty(); await persist(); });
+  push().catch(() => {});
   return true;
 }
 

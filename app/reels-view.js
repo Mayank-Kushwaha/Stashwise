@@ -58,7 +58,7 @@ let reelsMap = {};
 
 export async function render() {
   reelsMap = await getReels();
-  const all = Object.values(reelsMap);
+  const all = Object.values(reelsMap).filter(r => !r.del);
   const dueList = dueSoon(reelsMap);
   const filter = r => curCat === 'all' ? true : curCat === 'due' ? !!r.reminder_date : r.category === curCat;
   const rows = all.filter(filter).sort((a, b) => b.ts - a.ts);

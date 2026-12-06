@@ -124,6 +124,7 @@ async function doSync(manual) {
     st.synced = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     await tx(() => 0);
     render();
+    if (st.view === 'reels') RV.render();
     if (manual) toast('Synced');
   } catch (e) { toast(`Sync failed: ${e.message}`); }
   finally { syncing = false; $('#sy').classList.remove('spin'); }
