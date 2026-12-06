@@ -21,11 +21,13 @@ async function saveTab(tab) {
   if (tab.incognito) return mark(tab.id, '✕', '#dc2626');
   mark(tab.id, '…', '#6366f1');
   try {
+    // tab.url may be undefined in MV3 service workers even with activeTab; always read it from the tab object.
+    const url = tab.url || (await X.tabs.get(tab.id).catch(() => ({}))).url || '';
     const cfg = await getCfg();
-    if (isReel(tab.url || '')) {
+    if (isReel(url)) {
       const [{ result }] = await X.scripting.executeScript({ target: { tabId: tab.id }, func: extractReel });
       const r = await saveReel(result, cfg);
-      mark(tab.id, ...RES[r.st] || ['!', '#dc2626']);
+      mark(tab.id, ...(RES[r.st] || ['!', '#dc2626']));
     } else {
       const [{ result }] = await X.scripting.executeScript({ target: { tabId: tab.id }, func: extractPage });
       const r = await savePage(result, cfg);
@@ -46,28 +48,42 @@ X.commands.onCommand.addListener(async (cmd, tab) => {
 X.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === 'open') return X.runtime.openOptionsPage();
   if (info.menuItemId === 'page') return saveTab(tab);
-  if (info.menuItemId === 'reel') return saveTab(tab); // same tab handler, but always extracts as reel
+  if (info.menuItemId === 'reel') return saveTab(tab);
   if (info.menuItemId === 'link') {
     const r = await saveUrl(info.linkUrl, await getCfg()).catch(() => ({ st: 'bad' }));
     mark(tab?.id, ...(RES[r.st] || RES.bad));
   }
 });
 
-X.runtime.onInstalled.addListener(async d => {
+/** Register menus. Called at install and at every startup so a reload picks them up too. */
+async function registerMenus() {
   await X.contextMenus.removeAll();
-  X.contextMenus.create({ id: 'page', title: 'Save page to Stashwise', contexts: ['page'] });
-  X.contextMenus.create({ id: 'reel', title: 'Save reel to Stashwise', contexts: ['page'] });
-  X.contextMenus.create({ id: 'link', title: 'Save link to Stashwise', contexts: ['link'] });
-  X.contextMenus.create({ id: 'open', title: 'Open Stashwise', contexts: ['action'] });
+  X.contextMenus.create({ id: 'page', title: 'Save page to Stashwise',  contexts: ['page'] });
+  X.contextMenus.create({ id: 'reel', title: 'Save reel to Stashwise',  contexts: ['page'] });
+  X.contextMenus.create({ id: 'link', title: 'Save link to Stashwise',  contexts: ['link'] });
+  X.contextMenus.create({ id: 'open', title: 'Open Stashwise',          contexts: ['action'] });
+}
+
+X.runtime.onInstalled.addListener(async d => {
+  await registerMenus();
   X.alarms.create('sync', { periodInMinutes: 5 });
   if (d.reason === 'install') X.runtime.openOptionsPage();
 });
 
+// onStartup fires when the browser starts or a service worker restarts; onInstalled does NOT fire on a simple
+// extension reload in the browser's extensions page, so we also run registerMenus on every startup.
+X.runtime.onStartup.addListener(registerMenus);
+
+// A simple extension reload (Ctrl+R on the extensions page) restarts the service worker without firing
+// onInstalled or onStartup.  Listening for onMessage from the page would work, but isn't needed here.
+// Instead we eagerly register on the first alarm tick as a safety net.
+let menusRegistered = false;
 X.alarms.onAlarm.addListener(async a => {
+  if (!menusRegistered) { await registerMenus(); menusRegistered = true; }
   if (a.name !== 'sync') return;
   await sync().catch(() => {});
   await retry().catch(() => {});
-  await backfill().catch(() => {}); // no-op unless the optional all-sites permission was granted
+  await backfill().catch(() => {});
   await nightly().catch(() => {});
-  await retryReels().catch(() => {})
+  await retryReels().catch(() => {});
 });
