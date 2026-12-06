@@ -25,8 +25,10 @@ async function saveTab(tab) {
     const url = (tab.url || (await X.tabs.get(tab.id).catch(() => ({}))).url || '').replace(/\/reel\//, '/reels/');
     const cfg = await getCfg();
     if (isReel(url)) {
-      const [{ result }] = await X.scripting.executeScript({ target: { tabId: tab.id }, func: extractReel });
-      const r = await saveReel(result, cfg);
+      const [{ result }] = await X.scripting.executeScript({ target: { tabId: tab.id }, func: extractReel, world: 'MAIN' });
+      // extractReel returns a Promise; MV3 scripting resolves it automatically.
+      const data = result || {};
+      const r = await saveReel(data, cfg);
       mark(tab.id, ...(RES[r.st] || ['!', '#dc2626']));
     } else {
       const [{ result }] = await X.scripting.executeScript({ target: { tabId: tab.id }, func: extractPage });

@@ -68,8 +68,9 @@ export async function render() {
   const title = CATS[curCat]?.label || 'All reels';
   $('#reelsVt').textContent = title;
   $('#reelsVs').textContent = `${rows.length} ${rows.length === 1 ? 'reel' : 'reels'}`;
-  $('#reelsDue').hidden = !dueList.length;
+  $('#reelsDueLink').onclick = () => { document.querySelector('[data-rcat=due]').click(); };
   if (dueList.length) $('#reelsDueTxt').textContent = `${dueList.length} upcoming ${dueList.length === 1 ? 'reminder' : 'reminders'} this week`;
+  $('#reelsDue').hidden = !dueList.length;
   $('#reelCards').innerHTML = rows.length ? rows.map(reelCard).join('') : `<div class="empty"><span class="badge">${ic('film')}</span><h3>No reels yet</h3><p>On Instagram, click the extension toolbar icon or right-click → "Save reel". On the phone, use the Share menu.</p></div>`;
 }
 

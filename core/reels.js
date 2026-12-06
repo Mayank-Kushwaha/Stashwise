@@ -43,16 +43,33 @@ async function flushReels(c) {
 // ---- Extractor (injected into the tab, must be self-contained) ----------------
 export function extractReel() {
   const meta = n => document.querySelector(`meta[property="${n}"],meta[name="${n}"]`)?.content || '';
-  const caption = (() => {
-    for (const s of ['[data-testid=post-comment-root] span', 'article h1', 'article span._aade', 'span._aade', 'div._a9zs h1']) {
+
+  // Instagram renders captions via React after page load. We poll for up to 4 s.
+  function getCaption() {
+    for (const s of ['[data-testid=post-comment-root] span', 'article h1', 'article span._aade', 'span._aade', 'div._a9zs h1', 'h1', '[class*="x193iq5w"]']) {
       const e = document.querySelector(s);
-      if (e?.innerText?.trim()) return e.innerText.trim();
+      if (e?.innerText?.trim().length > 10) return e.innerText.trim();
     }
-    return '';
-  })();
-  const url    = location.href.replace(/\/reel\//, '/reels/');
-  const reelId = url.match(/\/reels?\/([A-Za-z0-9_-]+)/)?.[1] || '';
-  return { url, caption, thumb: meta('og:image') || '', by: document.querySelector('a.x1i10hfl[href^="/"]')?.innerText?.trim() || '', reelId };
+    // Fall back: scan all spans with meaningful text under the reel
+    const spans = [...document.querySelectorAll('span')].filter(el => {
+      const t = el.innerText?.trim();
+      return t && t.length > 15 && t.length < 500 && !el.closest('nav') && !el.closest('header');
+    });
+    return spans[0]?.innerText?.trim() || '';
+  }
+
+  return new Promise(resolve => {
+    const start = Date.now();
+    function attempt() {
+      const caption = getCaption();
+      if (caption || Date.now() - start > 4000) {
+        const url    = location.href.replace(/\/reel\//, '/reels/');
+        const reelId = url.match(/\/reels?\/([A-Za-z0-9_-]+)/)?.[1] || '';
+        resolve({ url, caption, thumb: meta('og:image') || '', by: document.querySelector('a.x1i10hfl[href^="/"]')?.innerText?.trim() || '', reelId });
+      } else setTimeout(attempt, 400);
+    }
+    attempt();
+  });
 }
 
 // ---- Save ----------------------------------------------------------------
