@@ -1,11 +1,8 @@
 // Instagram Reels save and analysis pipeline. No video download, no session tokens.
 // Source of truth: the reel URL and caption text from the page. One Gemini call per reel.
 import { clip, normUrl, idOf, esc } from './util.js';
-import { getCfg } from './kv.js';
-import { S, tx, put, persist, push, live } from './store.js';
-import { gen, embed, docText } from './ai.js';
-import { enc } from './vec.js';
-import { parseJson } from './util.js';
+import { getCfg, get as kvGet, set as kvSet } from './kv.js';
+import { gen } from './ai.js';
 
 // ---- Reel ID ----------------------------------------------------------------
 // Instagram uses both /reel/ (singular) and /reels/ (plural) in the wild.
@@ -56,15 +53,9 @@ Return ONLY the JSON object.`;
 // kv: 'reels' = { [id]: ReelRecord }
 // ReelRecord fields: id, url, reelId, caption, thumb, by, ts, u, pend, ...analysis fields
 
-export async function listReels() { return Object.values((await import('./kv.js').then(m => m.get('reels'))) || {}); }
-export async function getReels()  { return (await import('./kv.js').then(m => m.get('reels'))) || {}; }
-async function saveReels(map)     { await import('./kv.js').then(m => m.set({ reels: map })); }
-
-export async function putReel(r) {
-  const map = await getReels();
-  map[r.id] = r;
-  await saveReels(map);
-}
+export async function listReels() { return Object.values(await kvGet('reels') || {}); }
+export async function getReels()  { return await kvGet('reels') || {}; }
+async function saveReels(map)     { await kvSet({ reels: map }); }
 
 export async function deleteReel(id) {
   const map = await getReels();
