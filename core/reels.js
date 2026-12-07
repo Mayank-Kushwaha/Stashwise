@@ -2,7 +2,7 @@
 // Source of truth: the reel URL and caption text from the page. One Gemini call per reel.
 import { clip, normUrl, idOf } from './util.js';
 import { getCfg, get as kvGet, set as kvSet } from './kv.js';
-import { gen } from './ai.js';
+import { gen, genUrl } from './ai.js';
 import { setReelsDirty, push } from './store.js';
 
 // ---- Reel ID ----------------------------------------------------------------
@@ -23,10 +23,13 @@ const REEL_SCHEMA = {
   required: ['title', 'summary', 'category', 'entities', 'tags'],
 };
 
-const PROMPT = (caption, url) =>
-  `You are analysing an Instagram reel. URL: ${url}.` +
-  (caption ? `\n\nCaption:\n${caption.slice(0, 2000)}` : '\n\nNo caption available.') +
-  `\n\nReturn JSON: title (<=80 chars), summary (1-2 sentences, <=240 chars), category (jobs|websites|event|movies|random), entities (array of {name,type,url_hint,note} for websites/apps/jobs/movies/events mentioned), reminder_date (YYYY-MM-DD if a specific date mentioned, else ""), tags (3-6 lowercase). JSON only.`;
+const PROMPT_WITH_CAPTION = (caption, url) =>
+  `You are analysing an Instagram reel. URL: ${url}.\n\nCaption:\n${caption.slice(0, 2000)}\n\n` +
+  `Return JSON: title (<=80 chars), summary (1-2 sentences, <=240 chars), category (jobs|websites|event|movies|random), entities (array of {name,type,url_hint,note} for websites/apps/jobs/movies/events mentioned), reminder_date (YYYY-MM-DD if a specific date mentioned, else ""), tags (3-6 lowercase). JSON only.`;
+
+const PROMPT_URL_ONLY = url =>
+  `Fetch this Instagram reel page and analyse its caption and content: ${url}\n\n` +
+  `Return JSON: title (<=80 chars), summary (1-2 sentences, <=240 chars), category (jobs|websites|event|movies|random), entities (array of {name,type,url_hint,note} for websites/apps/jobs/movies/events mentioned), reminder_date (YYYY-MM-DD if a specific date mentioned, else ""), tags (3-6 lowercase). JSON only.`;
 
 // ---- Storage ----------------------------------------------------------------
 export async function listReels() { return Object.values(await kvGet('reels') || {}); }
@@ -103,8 +106,17 @@ export async function enrichReel(id, c) {
   const r   = map[id];
   if (!r || !r.pend) return false;
   let a;
-  try { a = await gen(c, PROMPT(r.caption, r.url), REEL_SCHEMA); }
-  catch (e) {
+  try {
+    // If we have caption text (desktop), use direct structured generation (cheaper, no URL fetch).
+    // If no caption (mobile share, link paste), use URL context so Gemini reads the page itself.
+    if (r.caption) {
+      a = await gen(c, PROMPT_WITH_CAPTION(r.caption, r.url), REEL_SCHEMA);
+    } else {
+      a = await genUrl(c, PROMPT_URL_ONLY(r.url));
+      // genUrl parses JSON from free-form text; validate it has the required keys.
+      if (!a.title) throw new Error('genUrl returned no title');
+    }
+  } catch (e) {
     if (![429, 401, 403].includes(e.status)) { r.pend = 0; map[id] = r; await saveReels(map); }
     throw e;
   }
