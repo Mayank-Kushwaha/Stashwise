@@ -559,12 +559,20 @@ $('#reUndo').onclick = async () => {
   if (!X?.runtime?.id && location.protocol === 'https:' && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   const c = await getCfg();
   const sh = new URLSearchParams(location.search);
-  const shared = (sh.get('url') || sh.get('text') || '').match(/https?:\/\/\S+/)?.[0];
+  // Android Share sends ?url=...&title=CAPTION&text=FULL_CAPTION. Extract all three.
+  const shUrl   = sh.get('url')   || '';
+  const shTitle = sh.get('title') || '';
+  const shText  = sh.get('text')  || '';
+  // The URL may appear in the text field (some share intents embed it there).
+  const urlMatch = (shUrl || shText).match(/https?:\/\/\S+/)?.[0];
+  // Caption: prefer text (longer), fall back to title. Strip the URL itself from the text.
+  const shCaption = (shText.length > shTitle.length ? shText : shTitle).replace(urlMatch || '', '').trim();
+  const shared = urlMatch;
   if (shared) {
     history.replaceState(null, '', location.pathname);
     if (isReel(shared)) {
       const R = await import('../core/reels.js');
-      await R.saveReel({ url: shared, caption: '', thumb: '', by: '', reelId: '' }, await getCfg());
+      await R.saveReel({ url: shared, caption: shCaption, thumb: '', by: '', reelId: '' }, await getCfg());
       document.querySelector('[data-v=reels]').click();
     } else { $('#fAdd').elements.u.value = shared; $('#dAdd').showModal(); }
   } else if (!c.gh || !c.gem) openSettings();

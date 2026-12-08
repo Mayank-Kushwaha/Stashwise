@@ -24,12 +24,15 @@ const REEL_SCHEMA = {
 };
 
 const PROMPT_WITH_CAPTION = (caption, url) =>
-  `You are analysing an Instagram reel. URL: ${url}.\n\nCaption:\n${caption.slice(0, 2000)}\n\n` +
+  `You are analysing an Instagram reel. URL: ${url}.\n\nCaption and hashtags:\n${caption.slice(0, 2000)}\n\n` +
   `Return JSON: title (<=80 chars), summary (1-2 sentences, <=240 chars), category (jobs|websites|event|movies|random), entities (array of {name,type,url_hint,note} for websites/apps/jobs/movies/events mentioned), reminder_date (YYYY-MM-DD if a specific date mentioned, else ""), tags (3-6 lowercase). JSON only.`;
 
 const PROMPT_URL_ONLY = url =>
   `Fetch this Instagram reel page and analyse its caption and content: ${url}\n\n` +
   `Return JSON: title (<=80 chars), summary (1-2 sentences, <=240 chars), category (jobs|websites|event|movies|random), entities (array of {name,type,url_hint,note} for websites/apps/jobs/movies/events mentioned), reminder_date (YYYY-MM-DD if a specific date mentioned, else ""), tags (3-6 lowercase). JSON only.`;
+
+// A caption that is only hashtags or very short has no real content.
+const hasRealCaption = c => c && c.replace(/#\S+/g, '').replace(/\s+/g, '').length > 15;
 
 // ---- Storage ----------------------------------------------------------------
 export async function listReels() { return Object.values(await kvGet('reels') || {}); }
@@ -107,14 +110,21 @@ export async function enrichReel(id, c) {
   if (!r || !r.pend) return false;
   let a;
   try {
-    // If we have caption text (desktop), use direct structured generation (cheaper, no URL fetch).
-    // If no caption (mobile share, link paste), use URL context so Gemini reads the page itself.
-    if (r.caption) {
+    // If we have real caption text (desktop or Android share with text), use direct structured generation.
+    // If caption is missing or hashtag-only (most mobile shares), use URL context — Gemini tries to fetch
+    // the page. Instagram blocks its crawler, so this usually returns empty too. That's the platform limit.
+    // We still try because some reels are reachable by Gemini's index cache.
+    if (hasRealCaption(r.caption)) {
       a = await gen(c, PROMPT_WITH_CAPTION(r.caption, r.url), REEL_SCHEMA);
     } else {
-      a = await genUrl(c, PROMPT_URL_ONLY(r.url));
-      // genUrl parses JSON from free-form text; validate it has the required keys.
-      if (!a.title) throw new Error('genUrl returned no title');
+      try {
+        a = await genUrl(c, PROMPT_URL_ONLY(r.url));
+        if (!a.title) throw new Error('empty');
+      } catch {
+        // Gemini couldn't fetch the page either; fall back to caption-only analysis (which may be hashtags only).
+        const fallbackCaption = r.caption || '(no caption)';
+        a = await gen(c, PROMPT_WITH_CAPTION(fallbackCaption, r.url), REEL_SCHEMA);
+      }
     }
   } catch (e) {
     if (![429, 401, 403].includes(e.status)) { r.pend = 0; map[id] = r; await saveReels(map); }
