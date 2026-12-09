@@ -43,6 +43,9 @@ function items() {
 const ic = n => `<svg><use href="#i-${n}"/></svg>`;
 const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 
+// Track which sections are collapsed (Set of section names). Persists across renders in the session.
+if (!st.collapsed) st.collapsed = new Set();
+
 function side() {
   const all = live(), { t } = index(all), secs = {};
   for (const x of Object.values(t)) (secs[x.sec] ??= []).push(x);
@@ -50,12 +53,18 @@ function side() {
   const on = (s, p) => st.sec === s && st.top === p && !st.f ? ' on' : '';
   const it = (cls, attrs, label, n, icon = '') => `<button class="it${cls}" ${attrs}>${icon}<span>${esc(label)}</span><i>${n}</i></button>`;
   const fi = (k, cls, icon) => { const c = n(k); return c ? it(cls + (st.f === k ? ' on' : ''), `data-f="${k}"`, FLBL[k], c, ic(icon)) : ''; };
-  let h = it(st.sec || st.f ? '' : ' on', 'data-s="" data-p=""', 'All sites', all.length, ic('grid'))
-    + fi('pend', ' warn', 'clock') + fi('iss', ' bad', 'alert') + fi('watch', '', 'radar');
+  const anyCollapsed = st.collapsed.size > 0;
+  let h = `<div class="tree-top">`
+    + it(st.sec || st.f ? '' : ' on', 'data-s="" data-p=""', 'All sites', all.length, ic('grid'))
+    + fi('pend', ' warn', 'clock') + fi('iss', ' bad', 'alert') + fi('watch', '', 'radar')
+    + `<button class="it collapseall" title="${anyCollapsed ? 'Expand all sections' : 'Collapse all topics'}" data-collapseall="${anyCollapsed ? '0' : '1'}">${ic(anyCollapsed ? 'expand' : 'collapse')}<span>${anyCollapsed ? 'Expand all' : 'Collapse all'}</span></button>`
+    + `</div>`;
   for (const s of Object.keys(secs).sort((a, b) => a === 'Unsorted' ? 1 : b === 'Unsorted' ? -1 : a.localeCompare(b))) {
-    const n = secs[s].reduce((a, x) => a + x.ids.length, 0);
-    h += `<div class="grp">${it(' sec' + on(s, ''), `data-s="${esc(s)}" data-p=""`, s, n)}`;
-    for (const x of secs[s].sort((a, b) => b.ids.length - a.ids.length))
+    const cnt = secs[s].reduce((a, x) => a + x.ids.length, 0);
+    const col = st.collapsed.has(s);
+    h += `<div class="grp${col ? ' col' : ''}">`;
+    h += `<button class="it sec${on(s, '')}" data-s="${esc(s)}" data-p="" data-toggle="${esc(s)}">${ic('chevron')}<span>${esc(s)}</span><i>${cnt}</i></button>`;
+    if (!col) for (const x of secs[s].sort((a, b) => b.ids.length - a.ids.length))
       h += it(' top' + on(s, x.top), `data-s="${esc(s)}" data-p="${esc(x.top)}"`, x.top, x.ids.length);
     h += '</div>';
   }
@@ -209,7 +218,23 @@ document.addEventListener('click', e => {
   else if (t.dataset.wd) openWatch(t.dataset.wd);
   else if (t.dataset.wa) watchAct(t.dataset.wa, t.dataset.v);
   else if (t.closest('#tree')) {
+    // Section chevron toggle: collapse/expand topics without navigating
+    if (t.dataset.toggle !== undefined && !t.dataset.p) {
+      const sec = t.dataset.toggle;
+      if (st.collapsed.has(sec)) st.collapsed.delete(sec); else st.collapsed.add(sec);
+      side(); return;
+    }
+    // Collapse all / Expand all button
+    if (t.dataset.collapseall !== undefined) {
+      const { t: topics } = index(live()), secs = {};
+      for (const x of Object.values(topics)) secs[x.sec] = true;
+      if (t.dataset.collapseall === '1') Object.keys(secs).forEach(s => st.collapsed.add(s));
+      else st.collapsed.clear();
+      side(); return;
+    }
     st.f = t.dataset.f || ''; st.sec = t.dataset.s || ''; st.top = t.dataset.p || '';
+    // If clicking a collapsed section header (not the chevron), expand it
+    if (st.sec && !st.top && st.collapsed.has(st.sec)) { st.collapsed.delete(st.sec); }
     if (st.view !== 'lib') document.querySelector('[data-v=lib]').click();
     nav(false); render(); $('main').scrollTop = 0;
   }

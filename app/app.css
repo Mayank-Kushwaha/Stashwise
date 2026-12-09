@@ -69,6 +69,13 @@ main{flex:1;min-width:0;overflow:auto;padding:24px 28px 48px;scroll-padding-top:
 .it.bad i{background:color-mix(in srgb,var(--er) 16%,transparent);color:var(--er);padding:0 7px;border-radius:99px;font-weight:600}
 .it.warn i{background:var(--was);color:var(--wa);padding:0 7px;border-radius:99px;font-weight:600}
 .grp{margin-top:16px}
+.tree-top{margin-bottom:4px;border-bottom:1px solid var(--bd);padding-bottom:8px}
+.it.collapseall{color:var(--fa);font-size:12px;margin-top:4px}
+.it.collapseall svg{width:14px;height:14px}
+.grp .it.sec svg.chevron-ic,
+.grp .it.sec > svg:first-child{width:14px;height:14px;transition:transform .18s;flex:none}
+.grp.col .it.sec > svg:first-child{transform:rotate(0deg)}
+.grp:not(.col) .it.sec > svg:first-child{transform:rotate(90deg)}
 .grp .it.sec{color:var(--tx);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em;height:30px}
 .grp .it.sec.on{color:var(--act)}
 .grp .it.top{padding-left:14px;position:relative}
