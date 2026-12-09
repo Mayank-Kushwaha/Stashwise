@@ -63,7 +63,11 @@ function side() {
     const cnt = secs[s].reduce((a, x) => a + x.ids.length, 0);
     const col = st.collapsed.has(s);
     h += `<div class="grp${col ? ' col' : ''}">`;
-    h += `<button class="it sec${on(s, '')}" data-s="${esc(s)}" data-p="" data-toggle="${esc(s)}">${ic('chevron')}<span>${esc(s)}</span><i>${cnt}</i></button>`;
+    // Section row: a separate chevron button (collapse only) + the section label button (navigate)
+    h += `<div class="secrow">`;
+    h += `<button class="chevbtn" data-toggle="${esc(s)}" aria-label="${col ? 'Expand' : 'Collapse'} ${esc(s)}" title="${col ? 'Expand' : 'Collapse'}">${ic('chevron')}</button>`;
+    h += `<button class="it sec${on(s, '')}" data-s="${esc(s)}" data-p="">${esc(s)}<i>${cnt}</i></button>`;
+    h += `</div>`;
     if (!col) for (const x of secs[s].sort((a, b) => b.ids.length - a.ids.length))
       h += it(' top' + on(s, x.top), `data-s="${esc(s)}" data-p="${esc(x.top)}"`, x.top, x.ids.length);
     h += '</div>';
@@ -218,13 +222,13 @@ document.addEventListener('click', e => {
   else if (t.dataset.wd) openWatch(t.dataset.wd);
   else if (t.dataset.wa) watchAct(t.dataset.wa, t.dataset.v);
   else if (t.closest('#tree')) {
-    // Section chevron toggle: collapse/expand topics without navigating
-    if (t.dataset.toggle !== undefined && !t.dataset.p) {
+    // Chevron button: toggle collapse only, no navigation
+    if (t.dataset.toggle !== undefined) {
       const sec = t.dataset.toggle;
       if (st.collapsed.has(sec)) st.collapsed.delete(sec); else st.collapsed.add(sec);
       side(); return;
     }
-    // Collapse all / Expand all button
+    // Collapse all / Expand all
     if (t.dataset.collapseall !== undefined) {
       const { t: topics } = index(live()), secs = {};
       for (const x of Object.values(topics)) secs[x.sec] = true;
@@ -233,8 +237,8 @@ document.addEventListener('click', e => {
       side(); return;
     }
     st.f = t.dataset.f || ''; st.sec = t.dataset.s || ''; st.top = t.dataset.p || '';
-    // If clicking a collapsed section header (not the chevron), expand it
-    if (st.sec && !st.top && st.collapsed.has(st.sec)) { st.collapsed.delete(st.sec); }
+    // Clicking a section always expands it so its topics are visible
+    if (st.sec && !st.top) st.collapsed.delete(st.sec);
     if (st.view !== 'lib') document.querySelector('[data-v=lib]').click();
     nav(false); render(); $('main').scrollTop = 0;
   }
