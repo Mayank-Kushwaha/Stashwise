@@ -11,6 +11,7 @@ import { embed, gen } from '../core/ai.js';
 import * as IM from '../core/images.js';
 import * as W from '../core/watch.js';
 import * as RV from './reels-view.js';
+import * as BI from './badimg.js';
 
 const $ = s => document.querySelector(s);
 // f = special sidebar filter: '' | pend (waiting for AI) | watch (watched) | iss (address issues)
@@ -104,9 +105,10 @@ const pinBtn = b => `<button class="ib" data-pin="${b.id}" aria-pressed="${!!b.p
 const pic = (u, cls = '') => `<img${cls} src="${safe(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
 const letter = h => esc((h[0] || '?').toUpperCase());
 // Banner: the site's preview image, or a coloured placeholder with its icon (letter if the icon fails too).
-const banner = (b, h) => b.img
+// Images that failed before (see badimg.js) are skipped, so the site isn't asked again on every visit.
+const banner = (b, h) => BI.ok(b.img)
   ? `<div class="pv" style="--h:${hue(h)}" data-l="${letter(h)}">${pic(b.img)}</div>`
-  : `<div class="pv ph" style="--h:${hue(h)}">${b.ico ? pic(b.ico) : ''}<span>${letter(h)}</span></div>`;
+  : `<div class="pv ph" style="--h:${hue(h)}">${BI.ok(b.ico) ? pic(b.ico) : ''}<span>${letter(h)}</span></div>`;
 // Address-watch status chip on the banner; clicking it opens the watch details.
 const WEEK = 7 * 864e5;
 const wchip = b => {
@@ -120,7 +122,7 @@ const watchBtn = b => `<button class="ib" data-w="${b.id}" aria-pressed="${!!b.w
 const selBox = b => `<label class="sel" title="Select"><input type="checkbox" class="selc" data-sel="${b.id}"${libSel.sel.has(b.id) ? ' checked' : ''} aria-label="Select ${esc(b.t)}"></label>`;
 const card = b => { const h = host(b.url); return `<article class="card${b.pin ? ' pinned' : ''}${libSel.sel.has(b.id) ? ' selected' : ''}" data-cid="${b.id}">
 ${wchip(b)}${selBox(b)}${banner(b, h)}
-<div class="hd"><div class="av" style="--h:${hue(h)}">${esc((h[0] || '?').toUpperCase())}${b.ico ? pic(b.ico) : ''}</div><div class="hb">
+<div class="hd"><div class="av" style="--h:${hue(h)}">${esc((h[0] || '?').toUpperCase())}${BI.ok(b.ico) ? pic(b.ico) : ''}</div><div class="hb">
 <a class="t" href="${safe(b.url)}" target="_blank" rel="noopener noreferrer">${esc(b.t)}</a><div class="host">${esc(h)}</div></div></div>
 ${b.d ? `<p class="d">${esc(b.d)}</p>` : ''}
 ${b.tags?.length ? `<div class="tg">${b.tags.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
@@ -551,6 +553,7 @@ const toPh = pv => { pv.classList.add('ph'); pv.innerHTML = `<span>${esc(pv.data
 document.addEventListener('error', e => {
   const i = e.target;
   if (i.tagName !== 'IMG') return;
+  BI.mark(i.getAttribute('src')); // remember it: next time the placeholder shows without a request
   const pv = i.closest('.pv');
   pv && !pv.classList.contains('ph') ? toPh(pv) : i.remove();
 }, true);
@@ -792,6 +795,7 @@ $('#reUndo').onclick = async () => {
 (async () => {
   await tx(() => 0);
   st.ptop = new Set(await get('ptop') || []);
+  await BI.load();
   st.imgOk = X?.permissions ? await IM.canFetch() : null; // null = PWA (cannot read other sites)
   if (st.imgOk === null) $('#tImg').hidden = true;
   render();

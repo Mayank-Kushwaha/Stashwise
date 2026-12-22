@@ -1,6 +1,7 @@
 // Reels dashboard view: renders the Reels tab and handles all its interactions.
 import { esc, host, clip, normUrl } from '../core/util.js';
 import { getCfg } from '../core/kv.js';
+import * as BI from './badimg.js';
 import { saveReel, getReels, deleteReel, dueSoon, isReel, reanalyse, searchReels, REEL_CATS, setCategory, restoreCategories, deleteMany, restoreReels } from '../core/reels.js';
 
 const ic = n => `<svg><use href="#i-${n}"/></svg>`;
@@ -35,7 +36,7 @@ function reelCard(r) {
   const pend = r.pend ? `<span class="chip pend">Analysing…</span>` : '';
   const on = selection.sel.has(r.id);
   return `<article class="rcard${on ? ' selected' : ''}" data-id="${esc(r.id)}">
-    ${r.thumb ? `<div class="rpv"><img src="${esc(r.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></div>` : ''}
+    ${BI.ok(r.thumb) ? `<div class="rpv"><img src="${esc(r.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></div>` : ''}
     <div class="rbody">
       <div class="rh">
         <label class="rsel" title="Select"><input type="checkbox" class="selc" data-rsel="${esc(r.id)}"${on ? ' checked' : ''} aria-label="Select ${esc(r.title || 'reel')}"></label>
