@@ -1,7 +1,7 @@
 // Reels dashboard view: renders the Reels tab and handles all its interactions.
 import { esc, host, clip, normUrl } from '../core/util.js';
 import { getCfg } from '../core/kv.js';
-import { saveReel, getReels, deleteReel, dueSoon, isReel, reanalyse, searchReels } from '../core/reels.js';
+import { saveReel, getReels, deleteReel, dueSoon, isReel, reanalyse, searchReels, REEL_CATS, setCategory, restoreCategories, deleteMany, restoreReels } from '../core/reels.js';
 
 const ic = n => `<svg><use href="#i-${n}"/></svg>`;
 const safe = u => /^https?:\/\//i.test(u) ? esc(u) : '#';
@@ -33,10 +33,12 @@ function reelCard(r) {
   const cat = CATS[r.category] || CATS.random;
   const due = r.reminder_date ? `<span class="chip due">${ic('clock')} ${new Date(r.reminder_date + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>` : '';
   const pend = r.pend ? `<span class="chip pend">Analysing…</span>` : '';
-  return `<article class="rcard" data-id="${esc(r.id)}">
+  const on = selection.sel.has(r.id);
+  return `<article class="rcard${on ? ' selected' : ''}" data-id="${esc(r.id)}">
     ${r.thumb ? `<div class="rpv"><img src="${esc(r.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></div>` : ''}
     <div class="rbody">
       <div class="rh">
+        <label class="rsel" title="Select"><input type="checkbox" class="selc" data-rsel="${esc(r.id)}"${on ? ' checked' : ''} aria-label="Select ${esc(r.title || 'reel')}"></label>
         <span class="rcat ${cat.color}">${cat.label}</span>${due}${pend}
         <span class="racts">
           <a class="ib sm" href="${safe(r.url)}" target="_blank" rel="noopener noreferrer" title="Open reel">${ic('link')}</a>
@@ -59,6 +61,23 @@ let curCat = 'all';
 let curQ = '';
 let reelsMap = {};
 let renderTimer;
+let lastRows = [];
+
+/** Selection provider for the shared action bar (see app.js). Reels move between the fixed categories. */
+export const selection = {
+  sel: new Set(),
+  noun: n => n === 1 ? 'reel' : 'reels',
+  root: () => $('#reelCards'),
+  attr: 'rsel',
+  visible: () => lastRows.map(r => r.id),
+  targets: () => REEL_CATS.map(k => ({ key: k, label: CATS[k].label, group: 'Categories', n: Object.values(reelsMap).filter(r => !r.del && r.category === k).length })),
+  current(ids) { const k = new Set(ids.map(id => reelsMap[id]?.category)); return k.size === 1 ? [...k][0] : ''; },
+  label: key => CATS[key]?.label || key,
+  async move(ids, key) { const u = await setCategory(ids, key); await render(); return u; },
+  async undoMove(u) { await restoreCategories(u); await render(); },
+  async del(ids) { const s = await deleteMany(ids); await render(); return s; },
+  async restore(s) { await restoreReels(s); await render(); },
+};
 
 /** Filter reels by a keyword query (from the top search bar). */
 export function search(q) { curQ = q || ''; return render(); }
@@ -85,6 +104,8 @@ export async function render() {
   const dueList = dueSoon(reelsMap);
   const filter = r => curCat === 'all' ? true : curCat === 'due' ? !!r.reminder_date : r.category === curCat;
   const rows = curQ ? searchReels(all.filter(filter), curQ) : all.filter(filter).sort((a, b) => b.ts - a.ts);
+  lastRows = rows;
+  for (const id of selection.sel) if (!reelsMap[id] || reelsMap[id].del) selection.sel.delete(id);
   const counts = {};
   for (const k of Object.keys(CATS)) counts[k] = k === 'all' ? all.length : k === 'due' ? dueList.length : all.filter(r => r.category === k).length;
   $('#reelsSide').innerHTML = Object.entries(CATS).map(([k, v]) => `<button class="it${curCat === k ? ' on' : ''}${k === 'due' && dueList.length ? ' warn' : ''}" data-rcat="${k}">${ic(v.icon)}<span>${v.label}</span><i>${counts[k]}</i></button>`).join('');

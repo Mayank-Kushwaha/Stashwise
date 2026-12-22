@@ -160,6 +160,49 @@ export async function deleteReel(id) {
   flushReels(c);
 }
 
+// ---- Bulk actions -----------------------------------------------------------
+export const REEL_CATS = CATS;
+
+/** Move reels to an existing category. Returns the undo list for restoreCategories(). */
+export async function setCategory(ids, cat) {
+  if (!CATS.includes(cat)) return [];
+  const c = await getCfg(), map = await getReels(), now = Date.now(), undo = [];
+  for (const id of ids) {
+    const r = map[id];
+    if (!r || r.del || r.category === cat) continue;
+    undo.push({ id, category: r.category, lk: r.lk || 0 });
+    Object.assign(r, { category: cat, u: now, ...(r.pend ? { lk: 1 } : {}) });
+  }
+  await saveReels(map);
+  flushReels(c);
+  return undo;
+}
+export async function restoreCategories(undo) {
+  const c = await getCfg(), map = await getReels(), now = Date.now();
+  for (const x of undo) if (map[x.id] && !map[x.id].del) Object.assign(map[x.id], { category: x.category, lk: x.lk, u: now });
+  await saveReels(map);
+  flushReels(c);
+}
+
+/** Delete several reels in one write. Returns a snapshot for restoreReels() (undo). */
+export async function deleteMany(ids) {
+  const c = await getCfg(), map = await getReels(), now = Date.now(), snap = [];
+  for (const id of ids) {
+    if (!map[id] || map[id].del) continue;
+    snap.push(map[id]);
+    map[id] = { id, del: 1, u: now };
+  }
+  await saveReels(map);
+  flushReels(c);
+  return snap;
+}
+export async function restoreReels(snap) {
+  const c = await getCfg(), map = await getReels(), now = Date.now();
+  for (const r of snap) map[r.id] = { ...r, u: now };
+  await saveReels(map);
+  flushReels(c);
+}
+
 // ---- Enrich ----------------------------------------------------------------
 /** Ask Gemini to read the reel itself (phone shares usually carry only the link). null = not found. */
 async function analyseByUrl(c, r) {
@@ -207,7 +250,9 @@ export async function enrichReel(id, c) {
     cur.title         = clip(a.title || cur.title, 80);
     cur.summary       = clip(a.summary || '', 500);
     cur.points        = (Array.isArray(a.points) ? a.points : []).map(p => clip(p, 120)).filter(Boolean).slice(0, 5);
-    cur.category      = CATS.includes(a.category) ? a.category : 'random';
+    // lk = the user chose a category while the reel was waiting for AI: keep it.
+    if (!cur.lk) cur.category = CATS.includes(a.category) ? a.category : 'random';
+    delete cur.lk;
     cur.entities      = (Array.isArray(a.entities) ? a.entities : []).filter(e => e?.name).slice(0, 15).map(e => ({ name: clip(e.name, 60), type: clip(e.type || 'website', 20).toLowerCase(), url_hint: clip(e.url_hint || '', 200), note: clip(e.note || '', 180) }));
     cur.tags          = cleanTags(a.tags);
     cur.reminder_date = a.reminder_date?.match(/^\d{4}-\d{2}-\d{2}$/) ? a.reminder_date : '';

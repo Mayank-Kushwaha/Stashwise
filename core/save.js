@@ -85,9 +85,11 @@ export async function enrich(id, c) {
   return tx(async () => {
     const cur = S.bm[id];
     if (!cur || cur.del) { delete S.q[id]; await persist(); return false; }
-    const { sec, top } = place(a, v, index(live().filter(b => b.id !== id)), S.vec, th(c));
+    // lk = the user moved this card while it was waiting for AI: keep their section/topic.
+    const { sec, top } = cur.lk ? cur : place(a, v, index(live().filter(b => b.id !== id)), S.vec, th(c));
     const now = Date.now();
-    put({ ...cur, t: a.t || cur.t, d: a.d || cur.d, tags: a.tags, sec, top, u: now, pend: 0 }, [now, enc(v)]);
+    const { lk, ...rest } = cur;
+    put({ ...rest, t: a.t || cur.t, d: a.d || cur.d, tags: a.tags, sec, top, u: now, pend: 0 }, [now, enc(v)]);
     delete S.q[id];
     await persist();
     return true;
@@ -140,6 +142,43 @@ export const pin = (id, on) => tx(async () => {
   await persist();
 }).then(() => push().catch(() => {}));
 
+/** Move cards into an existing section/topic. Returns the undo list (pass it to applyMoves). */
+export const moveTo = (ids, sec, top) => tx(async () => {
+  const now = Date.now(), undo = [];
+  for (const id of ids) {
+    const b = S.bm[id];
+    if (!b || b.del || (b.sec === sec && b.top === top)) continue;
+    undo.push({ id, sec: b.sec, top: b.top });
+    put({ ...b, sec, top, u: now, ...(b.pend ? { lk: 1 } : {}) });
+  }
+  await persist();
+  return undo;
+}).then(async u => { await push().catch(() => {}); return u; });
+
+/** Delete several cards in one write. Returns a snapshot for restore() (undo). */
+export const removeMany = ids => tx(async () => {
+  const now = Date.now(), snap = [];
+  for (const id of ids) {
+    const b = S.bm[id];
+    if (!b || b.del) continue;
+    snap.push({ b, v: S.vec[id], q: S.q[id] });
+    put({ id, del: 1, u: now });
+    delete S.q[id];
+  }
+  await persist();
+  return snap;
+}).then(async s => { await push().catch(() => {}); return s; });
+
+/** Undo removeMany(): bring the cards back with their vectors and any queued AI work. */
+export const restore = snap => tx(async () => {
+  const now = Date.now();
+  for (const { b, v, q } of snap) {
+    put({ ...b, u: now }, v && [now, v[1]]);
+    if (q) S.q[b.id] = q;
+  }
+  await persist();
+}).then(() => push().catch(() => {}));
+
 export const remove = id => tx(async () => {
   put({ id, del: 1, u: Date.now() });
   delete S.q[id];
@@ -176,7 +215,7 @@ export const applyMoves = moves => tx(async () => {
     const b = S.bm[m.id];
     if (!b || b.del) continue;
     undo.push({ id: m.id, sec: b.sec, top: b.top });
-    put({ ...b, sec: m.sec, top: m.top, u: now });
+    put({ ...b, sec: m.sec, top: m.top, u: now, ...(b.pend ? { lk: 1 } : {}) });
   }
   await persist();
   return undo;

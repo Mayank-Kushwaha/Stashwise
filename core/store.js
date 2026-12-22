@@ -58,7 +58,7 @@ export function put(rec, v) {
   S.bm[rec.id] = S.mine.bm[rec.id] = rec;
   if (rec.del) { delete S.vec[rec.id]; delete S.mine.vec[rec.id]; }
   else if (v) S.vec[rec.id] = S.mine.vec[rec.id] = v;
-  S.mine.dirty = { bm: 1, vec: (S.mine.dirty?.vec || v) ? 1 : 0 };
+  S.mine.dirty = { bm: 1, vec: (S.mine.dirty?.vec || v) ? 1 : 0, rl: S.mine.dirty?.rl ? 1 : 0 }; // keep a pending reel upload
 }
 
 async function ensureGist(c) {

@@ -155,3 +155,55 @@ test('moveReels moves reels saved as library links into the Reels tab', async ()
   assert.ok(!live().some(b => b.id === 'oldbm1'), 'bookmark removed from the library');
   assert.ok(Object.values(await R.getReels()).some(r => r.reelId === 'MOVED0001'), 'now a reel');
 });
+
+test('bulk move: cards go to an existing topic, undo puts them back, pending AI keeps the manual topic', async () => {
+  const { moveTo, applyMoves, enrich } = await import('../core/save.js');
+  const { tx, put, persist, S } = await import('../core/store.js');
+  await tx(async () => {
+    put({ id: 'bm-a', url: 'https://a.example', t: 'A', d: '', tags: [], sec: 'Wrong', top: 'Place', ts: 1, u: 1 });
+    put({ id: 'bm-b', url: 'https://b.example', t: 'B', d: '', tags: [], sec: 'Wrong', top: 'Place', ts: 1, u: 1, pend: 1 });
+    S.q['bm-b'] = { d: '@https://b.example', n: 0 };
+    await persist();
+  });
+  const undo = await moveTo(['bm-a', 'bm-b'], 'Design', 'Fonts');
+  assert.equal(undo.length, 2);
+  assert.equal(S.bm['bm-a'].top, 'Fonts');
+  assert.equal(S.bm['bm-b'].lk, 1, 'pending card is locked to the manual topic');
+  aiReply = () => ({ t: 'B site', d: 'Desc.', tags: ['b'], sec: 'Other', top: 'Elsewhere', alt: 'X', c: 0.9 });
+  await enrich('bm-b', c).catch(() => {});
+  aiReply = DEFAULT_AI;
+  assert.equal(S.bm['bm-b'].sec, 'Design', 'AI did not move it back');
+  assert.equal(S.bm['bm-b'].lk, undefined);
+  await applyMoves(undo);
+  assert.equal(S.bm['bm-a'].sec, 'Wrong');
+});
+
+test('bulk delete and restore (undo)', async () => {
+  const { removeMany, restore } = await import('../core/save.js');
+  const { tx, put, persist, live } = await import('../core/store.js');
+  await tx(async () => { put({ id: 'bm-d1', url: 'https://d1.example', t: 'D1', d: '', tags: [], sec: 'S', top: 'T', ts: 1, u: 1 }, [1, '1:AAAA']); await persist(); });
+  const snap = await removeMany(['bm-d1', 'missing']);
+  assert.equal(snap.length, 1);
+  assert.ok(!live().some(b => b.id === 'bm-d1'));
+  await restore(snap);
+  assert.ok(live().some(b => b.id === 'bm-d1'));
+});
+
+test('reels: bulk category change with undo, bulk delete with restore', async () => {
+  const a = await R.saveReel({ url: 'https://www.instagram.com/reel/BULK00001/', caption: 'first bulk reel caption text' }, c);
+  const b = await R.saveReel({ url: 'https://www.instagram.com/reel/BULK00002/', caption: 'second bulk reel caption text' }, c);
+  await R.enrichReel(a.id, c).catch(() => {}); await R.enrichReel(b.id, c).catch(() => {});
+  const undo = await R.setCategory([a.id, b.id], 'jobs');
+  let m = await R.getReels();
+  assert.equal(m[a.id].category, 'jobs');
+  await R.restoreCategories(undo);
+  m = await R.getReels();
+  assert.equal(m[a.id].category, 'random');
+  assert.deepEqual(await R.setCategory([a.id], 'not-a-category'), []);
+  const snap = await R.deleteMany([a.id, b.id]);
+  m = await R.getReels();
+  assert.ok(m[a.id].del && m[b.id].del);
+  await R.restoreReels(snap);
+  m = await R.getReels();
+  assert.ok(!m[a.id].del && m[a.id].title);
+});

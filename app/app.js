@@ -5,7 +5,7 @@ import { get, set, getCfg, saveCfg } from '../core/kv.js';
 import { S, tx, live, put, persist, push, sync } from '../core/store.js';
 import { index } from '../core/topics.js';
 import { kw, rrf } from '../core/search.js';
-import { saveUrl, edit, pin, remove, retry, ask, semantic, preview, applyMoves, moveReels } from '../core/save.js';
+import { saveUrl, edit, pin, remove, retry, ask, semantic, preview, applyMoves, moveReels, moveTo, removeMany, restore } from '../core/save.js';
 import * as G from '../core/gist.js';
 import { embed, gen } from '../core/ai.js';
 import * as IM from '../core/images.js';
@@ -14,17 +14,23 @@ import * as RV from './reels-view.js';
 
 const $ = s => document.querySelector(s);
 // f = special sidebar filter: '' | pend (waiting for AI) | watch (watched) | iss (address issues)
-const st = { sec: '', top: '', q: '', fused: null, f: '', lim: 120, view: 'lib', synced: '' };
+// ptop = pinned topics (keys from pkey), kept on this device.
+const st = { sec: '', top: '', q: '', fused: null, f: '', lim: 120, view: 'lib', synced: '', ptop: new Set() };
+const pkey = (s, p) => s + '\u001f' + p;
 const FILT = { pend: b => b.pend, watch: b => b.w, iss: b => b.w && (b.wv || b.wd) };
 const FLBL = { pend: 'Waiting for AI', watch: 'Watched addresses', iss: 'Address issues' };
 let timer;
 
-const toast = m => {
-  const t = $('#toast');
-  t.textContent = m;
+/** Toast message. act = {label, fn} adds a button (e.g. Undo) and keeps the toast up longer. */
+const toast = (m, act) => {
+  const t = $('#toast'), a = $('#toastA');
+  $('#toastT').textContent = m;
+  a.hidden = !act;
+  t.classList.toggle('act', !!act);
+  if (act) { a.textContent = act.label; a.onclick = () => { t.classList.remove('on', 'act'); act.fn(); }; }
   t.classList.add('on');
   clearTimeout(timer);
-  timer = setTimeout(() => t.classList.remove('on'), 3200);
+  timer = setTimeout(() => t.classList.remove('on', 'act'), act ? 7000 : 3200);
 };
 const safe = u => /^https?:\/\//i.test(u) ? esc(u) : '#';
 const busy = async (label, f) => { toast(label + '…'); try { const r = await f(); return r; } catch (e) { toast(`${label} failed: ${e.message}`); } };
@@ -43,8 +49,10 @@ function items() {
 const ic = n => `<svg><use href="#i-${n}"/></svg>`;
 const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 
-// Track which sections are collapsed (Set of section names). Persists across renders in the session.
-if (!st.collapsed) st.collapsed = new Set();
+// Collapsed sections (Set of section names), remembered on this device.
+const LS = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+st.collapsed = new Set((() => { try { return JSON.parse(LS.get('sw-col') || '[]'); } catch { return []; } })());
+const saveCollapsed = () => LS.set('sw-col', JSON.stringify([...st.collapsed]));
 
 function side() {
   const all = live(), { t } = index(all), secs = {};
@@ -59,6 +67,14 @@ function side() {
     + fi('pend', ' warn', 'clock') + fi('iss', ' bad', 'alert') + fi('watch', '', 'radar')
     + `<button class="it collapseall" title="${anyCollapsed ? 'Expand all sections' : 'Collapse all topics'}" data-collapseall="${anyCollapsed ? '0' : '1'}">${ic(anyCollapsed ? 'expand' : 'collapse')}<span>${anyCollapsed ? 'Expand all' : 'Collapse all'}</span></button>`
     + `</div>`;
+  // Pinned topics: shortcuts at the top of the sidebar, in the order they were pinned.
+  const byKey = new Map(Object.values(t).map(x => [pkey(x.sec, x.top), x]));
+  const pinned = [...st.ptop].map(k => byKey.get(k)).filter(Boolean);
+  if (pinned.length) {
+    h += `<div class="grp pins"><div class="glbl">${ic('pin')}Pinned topics</div>`;
+    for (const x of pinned) h += `<div class="toprow"><button class="it top${on(x.sec, x.top)}" data-s="${esc(x.sec)}" data-p="${esc(x.top)}"><span>${esc(x.top)}</span><small>${esc(x.sec)}</small><i>${x.ids.length}</i></button>${topPin(x)}</div>`;
+    h += '</div>';
+  }
   for (const s of Object.keys(secs).sort((a, b) => a === 'Unsorted' ? 1 : b === 'Unsorted' ? -1 : a.localeCompare(b))) {
     const cnt = secs[s].reduce((a, x) => a + x.ids.length, 0);
     const col = st.collapsed.has(s);
@@ -69,13 +85,18 @@ function side() {
     h += `<button class="it sec${on(s, '')}" data-s="${esc(s)}" data-p="">${esc(s)}<i>${cnt}</i></button>`;
     h += `</div>`;
     if (!col) for (const x of secs[s].sort((a, b) => b.ids.length - a.ids.length))
-      h += it(' top' + on(s, x.top), `data-s="${esc(s)}" data-p="${esc(x.top)}"`, x.top, x.ids.length);
+      h += `<div class="toprow">${it(' top' + on(s, x.top), `data-s="${esc(s)}" data-p="${esc(x.top)}"`, x.top, x.ids.length)}${topPin(x)}</div>`;
     h += '</div>';
   }
   st.pins = pins;
   $('#tree').innerHTML = h;
   $('#secs').innerHTML = Object.keys(secs).map(s => `<option value="${esc(s)}">`).join('');
   $('#tops').innerHTML = Object.values(t).map(x => `<option value="${esc(x.top)}">`).join('');
+}
+
+function topPin(x) {
+  const on = st.ptop.has(pkey(x.sec, x.top));
+  return `<button class="pinbtn" data-ptop="${esc(pkey(x.sec, x.top))}" aria-pressed="${on}" title="${on ? 'Unpin topic' : 'Pin topic to the top'}" aria-label="${on ? 'Unpin' : 'Pin'} ${esc(x.top)}">${ic('pin')}</button>`;
 }
 
 const pinBtn = b => `<button class="ib" data-pin="${b.id}" aria-pressed="${!!b.pin}" title="${b.pin ? 'Unpin' : 'Pin to top of its category'}" aria-label="${b.pin ? 'Unpin' : 'Pin'}">${ic('pin')}</button>`;
@@ -96,10 +117,11 @@ const wchip = b => {
   return c ? `<button class="wc ${c[0]}" data-wd="${b.id}" title="Address watch details">${ic(c[1])}<span>${c[2]}</span></button>` : '';
 };
 const watchBtn = b => `<button class="ib" data-w="${b.id}" aria-pressed="${!!b.w}" title="${b.w ? 'Stop watching the address' : 'Watch the address: check every night if the site moved'}" aria-label="${b.w ? 'Stop watching address' : 'Watch address'}">${ic('radar')}</button>`;
-const card = b => { const h = host(b.url); return `<article class="card${b.pin ? ' pinned' : ''}">
-${wchip(b)}${banner(b, h)}
+const selBox = b => `<label class="sel" title="Select"><input type="checkbox" class="selc" data-sel="${b.id}"${libSel.sel.has(b.id) ? ' checked' : ''} aria-label="Select ${esc(b.t)}"></label>`;
+const card = b => { const h = host(b.url); return `<article class="card${b.pin ? ' pinned' : ''}${libSel.sel.has(b.id) ? ' selected' : ''}" data-cid="${b.id}">
+${wchip(b)}${selBox(b)}${banner(b, h)}
 <div class="hd"><div class="av" style="--h:${hue(h)}">${esc((h[0] || '?').toUpperCase())}${b.ico ? pic(b.ico) : ''}</div><div class="hb">
-<a class="t" href="${safe(b.url)}" target="_blank" rel="noopener noreferrer">${esc(b.t)}</a><div class="host">${esc(h)}</div></div>${b.pin ? `<span class="pinb" title="Pinned">${ic('pin')}</span>` : ''}</div>
+<a class="t" href="${safe(b.url)}" target="_blank" rel="noopener noreferrer">${esc(b.t)}</a><div class="host">${esc(h)}</div></div></div>
 ${b.d ? `<p class="d">${esc(b.d)}</p>` : ''}
 ${b.tags?.length ? `<div class="tg">${b.tags.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
 <div class="ft">${b.pend ? '<span class="chip">Waiting for AI</span>' : `<span class="cat">${esc(b.sec)} · ${esc(b.top)}</span>`}
@@ -115,12 +137,140 @@ function list() {
   const miss = st.imgOk === false && live().filter(b => b.img === undefined).length;
   $('#imgBar').hidden = !miss;
   if (miss) $('#imgN').textContent = `${miss} ${miss === 1 ? 'site has' : 'sites have'} no preview yet.`;
+  queueMicrotask(selUpdate); // "Select all N" follows the list on screen
   $('#cards').innerHTML = l.length
     ? `<div class="grid">${show.map(card).join('')}</div>${l.length > show.length ? '<div class="more"><button id="more" class="btn">Show more</button></div>' : ''}`
     : st.q ? empty('search', 'No matches', 'Press Enter to also search by meaning.')
       : empty('book', 'Nothing saved yet', 'Click the toolbar icon on any page, press Alt+Shift+S, or use Add.');
 }
-const render = () => { side(); list(); };
+const render = () => {
+  for (const id of libSel.sel) if (!S.bm[id] || S.bm[id].del) libSel.sel.delete(id); // deleted elsewhere (e.g. a sync)
+  side(); list(); selUpdate();
+};
+
+/* ---------- selection (Library and Reels share one action bar) ---------- */
+// A provider describes one view's selectable cards: what is visible, where they can move, and how.
+const libSel = {
+  sel: new Set(),
+  noun: n => n === 1 ? 'site' : 'sites',
+  root: () => $('#cards'),
+  attr: 'sel',
+  visible: () => items().slice(0, st.lim).map(b => b.id),
+  // Existing topics only, grouped by section (moving never creates a topic).
+  targets() {
+    const by = {};
+    for (const x of Object.values(index(live()).t)) (by[x.sec] ??= []).push(x);
+    return Object.keys(by).sort((a, b) => a === 'Unsorted' ? 1 : b === 'Unsorted' ? -1 : a.localeCompare(b))
+      .flatMap(s => by[s].sort((a, b) => a.top.localeCompare(b.top)).map(x => ({ key: pkey(x.sec, x.top), label: x.top, group: x.sec, n: x.ids.length })));
+  },
+  current(ids) { const k = new Set(ids.map(id => S.bm[id] && pkey(S.bm[id].sec, S.bm[id].top))); return k.size === 1 ? [...k][0] : ''; },
+  label: key => key.split('\u001f').join(' › '),
+  async move(ids, key) { const [sec, top] = key.split('\u001f'); const u = await moveTo(ids, sec, top); render(); return u; },
+  async undoMove(u) { await applyMoves(u); render(); },
+  async del(ids) { const s = await removeMany(ids); render(); return s; },
+  async restore(s) { await restore(s); render(); },
+};
+const SEL = { lib: libSel, reels: RV.selection };
+const prov = () => SEL[st.view];
+let anchor = null; // last clicked checkbox, for Shift-click ranges
+
+function selUpdate() {
+  const p = prov(), n = p?.sel.size || 0;
+  document.body.classList.toggle('selecting', n > 0);
+  $('#selbar').hidden = !n;
+  if (!n) return;
+  $('#selN').textContent = `${n} selected`;
+  const vis = p.visible(), all = vis.length > 0 && vis.every(id => p.sel.has(id));
+  $('#selAll').textContent = all ? 'Select none' : `Select all ${vis.length}`;
+  $('#selAll').dataset.all = all ? '1' : '';
+}
+// Reflect the selection on cards already on screen, without a full re-render.
+function selPaint(p) {
+  p.root().querySelectorAll(`[data-${p.attr}]`).forEach(i => {
+    const on = p.sel.has(i.dataset[p.attr]);
+    i.checked = on;
+    i.closest('.card,.rcard')?.classList.toggle('selected', on);
+  });
+  selUpdate();
+}
+function selToggle(p, id, on, shift) {
+  const vis = p.visible();
+  if (shift && anchor && anchor.p === p && vis.includes(anchor.id) && vis.includes(id)) {
+    const [a, b] = [vis.indexOf(anchor.id), vis.indexOf(id)].sort((x, y) => x - y);
+    for (const x of vis.slice(a, b + 1)) on ? p.sel.add(x) : p.sel.delete(x);
+  } else on ? p.sel.add(id) : p.sel.delete(id);
+  anchor = { p, id };
+  selPaint(p);
+}
+function selClear() { const p = prov(); if (!p) return; p.sel.clear(); anchor = null; selPaint(p); }
+
+// Checkbox clicks (Shift extends a range).
+document.addEventListener('click', e => {
+  const i = e.target.closest('input[data-sel],input[data-rsel]');
+  if (!i) return;
+  const p = i.dataset.sel ? libSel : RV.selection;
+  selToggle(p, i.dataset.sel || i.dataset.rsel, i.checked, e.shiftKey);
+});
+// While selecting, a click anywhere on a card toggles it instead of opening it.
+document.addEventListener('click', e => {
+  if (!document.body.classList.contains('selecting')) return;
+  const c = e.target.closest('#cards .card,#reelCards .rcard');
+  if (!c || e.target.closest('button,a.ib,a.elink,input,label.sel,details,summary')) return;
+  e.preventDefault();
+  const i = c.querySelector('input[data-sel],input[data-rsel]');
+  if (!i) return;
+  const p = i.dataset.sel ? libSel : RV.selection;
+  selToggle(p, i.dataset.sel || i.dataset.rsel, !i.checked, e.shiftKey);
+}, true);
+
+$('#selX').onclick = selClear;
+$('#selAll').onclick = () => {
+  const p = prov();
+  if ($('#selAll').dataset.all) p.sel.clear(); else p.visible().forEach(id => p.sel.add(id));
+  selPaint(p);
+};
+$('#selDel').onclick = async () => {
+  const p = prov(), ids = [...p.sel], n = ids.length;
+  if (!n || !confirm(`Delete ${n} ${p.noun(n)}?`)) return;
+  p.sel.clear(); anchor = null;
+  const snap = await p.del(ids);
+  selUpdate();
+  toast(`Deleted ${n} ${p.noun(n)}`, { label: 'Undo', fn: async () => { await p.restore(snap); toast('Restored'); } });
+};
+
+/* Move picker: existing topics (Library) or categories (Reels). Type to filter. */
+function mvRender() {
+  const p = prov(), q = $('#mvQ').value.trim().toLowerCase(), cur = p.current([...p.sel]);
+  const opts = p.targets().filter(o => !q || `${o.group} ${o.label}`.toLowerCase().includes(q));
+  let h = '', g = null;
+  for (const o of opts) {
+    if (o.group !== g) { g = o.group; h += `<div class="mvg">${esc(g)}</div>`; }
+    h += `<button type="button" class="mvo" role="option" data-mv="${esc(o.key)}"${o.key === cur ? ' disabled aria-disabled="true"' : ''}><span>${esc(o.label)}</span><i>${o.n}</i></button>`;
+  }
+  $('#mvList').innerHTML = h || `<p class="mvnone">No topic matches “${esc(q)}”.</p>`;
+}
+$('#selMove').onclick = () => {
+  const p = prov(), n = p.sel.size;
+  $('#mvT').textContent = `Move ${n} ${p.noun(n)} to`;
+  $('#mvQ').value = '';
+  $('#mvQ').placeholder = st.view === 'reels' ? 'Find a category' : 'Find a topic';
+  $('#mvQ').closest('label').hidden = st.view === 'reels';
+  mvRender();
+  $('#dMove').showModal();
+  if (st.view !== 'reels' && matchMedia('(hover:hover)').matches) $('#mvQ').focus();
+};
+$('#mvQ').oninput = mvRender;
+$('#mvQ').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#mvList .mvo:not([disabled])')?.click(); } };
+$('#mvList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-mv]');
+  if (!b || b.disabled) return;
+  const p = prov(), ids = [...p.sel], n = ids.length, key = b.dataset.mv;
+  $('#dMove').close();
+  p.sel.clear(); anchor = null;
+  const undo = await p.move(ids, key);
+  selUpdate();
+  toast(`Moved ${n} ${p.noun(n)} to ${p.label(key)}`, undo.length ? { label: 'Undo', fn: async () => { await p.undoMove(undo); toast('Move undone'); } } : undefined);
+});
 
 /* ---------- actions ---------- */
 /** Background syncs are silent (spinner only); a manual sync also confirms with a toast. */
@@ -222,12 +372,19 @@ document.addEventListener('click', e => {
   else if (t.dataset.w) withPerm(() => toggleWatch(t.dataset.w));
   else if (t.dataset.wd) openWatch(t.dataset.wd);
   else if (t.dataset.wa) watchAct(t.dataset.wa, t.dataset.v);
+  else if (t.dataset.ptop !== undefined) {
+    const k = t.dataset.ptop, on = !st.ptop.has(k);
+    on ? st.ptop.add(k) : st.ptop.delete(k);
+    set({ ptop: [...st.ptop] });
+    side();
+    toast(on ? `Pinned “${k.split('\u001f')[1]}” to the top` : 'Topic unpinned');
+  }
   else if (t.closest('#tree')) {
     // Chevron button: toggle collapse only, no navigation
     if (t.dataset.toggle !== undefined) {
       const sec = t.dataset.toggle;
       if (st.collapsed.has(sec)) st.collapsed.delete(sec); else st.collapsed.add(sec);
-      side(); return;
+      saveCollapsed(); side(); return;
     }
     // Collapse all / Expand all
     if (t.dataset.collapseall !== undefined) {
@@ -235,11 +392,11 @@ document.addEventListener('click', e => {
       for (const x of Object.values(topics)) secs[x.sec] = true;
       if (t.dataset.collapseall === '1') Object.keys(secs).forEach(s => st.collapsed.add(s));
       else st.collapsed.clear();
-      side(); return;
+      saveCollapsed(); side(); return;
     }
     st.f = t.dataset.f || ''; st.sec = t.dataset.s || ''; st.top = t.dataset.p || '';
     // Clicking a section always expands it so its topics are visible
-    if (st.sec && !st.top) st.collapsed.delete(st.sec);
+    if (st.sec && !st.top && st.collapsed.delete(st.sec)) saveCollapsed();
     if (st.view !== 'lib') document.querySelector('[data-v=lib]').click();
     nav(false); render(); $('main').scrollTop = 0;
   }
@@ -409,6 +566,42 @@ function nav(open) {
   $('#nav').setAttribute('aria-expanded', open);
   if (open) $('#navX').focus();
 }
+/* Sidebar resize (desktop): drag the edge, or focus it and use ← →. Double-click resets. Width is remembered. */
+{
+  const rz = $('#rz'), DEF = 264, MIN = 200;
+  const max = () => Math.min(520, Math.round(innerWidth * 0.4));
+  const cur = () => $('#side').getBoundingClientRect().width;
+  const setW = (w, save) => {
+    w = Math.round(Math.max(MIN, Math.min(max(), w)));
+    document.documentElement.style.setProperty('--side', w + 'px');
+    rz.setAttribute('aria-valuenow', w);
+    if (save) LS.set('sw-side', w);
+  };
+  rz.setAttribute('aria-valuemin', MIN);
+  rz.setAttribute('aria-valuemax', max());
+  rz.setAttribute('aria-valuenow', Math.round(cur()));
+  rz.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    rz.setPointerCapture(e.pointerId);
+    document.body.classList.add('resizing');
+    const left = $('#side').getBoundingClientRect().left;
+    const move = ev => setW(ev.clientX - left);
+    const up = () => { rz.removeEventListener('pointermove', move); document.body.classList.remove('resizing'); setW(cur(), true); };
+    rz.addEventListener('pointermove', move);
+    rz.addEventListener('pointerup', up, { once: true });
+    rz.addEventListener('pointercancel', up, { once: true });
+  });
+  rz.addEventListener('dblclick', () => { setW(DEF); try { localStorage.removeItem('sw-side'); } catch {} });
+  rz.addEventListener('keydown', e => {
+    const d = { ArrowLeft: -16, ArrowRight: 16 }[e.key];
+    if (d) { e.preventDefault(); setW(cur() + d, true); }
+    else if (e.key === 'Home') { e.preventDefault(); setW(MIN, true); }
+    else if (e.key === 'End') { e.preventDefault(); setW(max(), true); }
+  });
+  addEventListener('resize', () => { rz.setAttribute('aria-valuemax', max()); if (cur() > max()) setW(max()); });
+}
+
 $('#nav').onclick = () => nav(!document.body.classList.contains('nav'));
 $('#navX').onclick = () => { nav(false); $('#nav').focus(); };
 $('#scrim').onclick = () => nav(false);
@@ -426,12 +619,21 @@ document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
   document.body.classList.toggle('reeling', st.view === 'reels');
   if (st.view === 'ask' && matchMedia('(hover:hover)').matches) $('#aq').focus();
   $('#q').placeholder = st.view === 'reels' ? 'Search your reels' : 'Search your library';
+  selUpdate(); // the action bar belongs to the view on screen
   if (st.view === 'reels') RV.search($('#q').value.trim());
   else if (st.q !== $('#q').value.trim()) search(false);
 });
 $('#af').onsubmit = e => { e.preventDefault(); const q = $('#aq').value.trim(); if (q) doAsk(q); };
 $('#add').onclick = () => $('#dAdd').showModal();
 $('#sy').onclick = () => doSync(true);
+function themeLabel() {
+  const next = globalThis.swTheme?.get() === 'dark' ? 'light' : 'dark';
+  $('#th').title = `Switch to ${next} theme`;
+  $('#th').setAttribute('aria-label', `Switch to ${next} theme`);
+}
+$('#th').onclick = () => { globalThis.swTheme?.toggle(); themeLabel(); };
+themeLabel();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeLabel);
 $('#se').onclick = openSettings;
 
 $('#dEdit').onclose = async e => {
@@ -556,6 +758,7 @@ async function openKeys() {
 $('#kb').onclick = openKeys;
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && document.body.classList.contains('nav')) return nav(false);
+  if (e.key === 'Escape' && document.body.classList.contains('selecting') && !document.querySelector('dialog[open]')) return selClear();
   if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]') || e.target.closest?.('input,textarea')) return;
   const go = { '/': () => { if (st.view !== 'reels') document.querySelector('[data-v=lib]').click(); $('#q').focus(); }, '?': openKeys,
     a: () => document.querySelector('[data-v=ask]').click(), n: () => $('#dAdd').showModal() }[e.key.toLowerCase()];
@@ -588,6 +791,7 @@ $('#reUndo').onclick = async () => {
 /* ---------- start ---------- */
 (async () => {
   await tx(() => 0);
+  st.ptop = new Set(await get('ptop') || []);
   st.imgOk = X?.permissions ? await IM.canFetch() : null; // null = PWA (cannot read other sites)
   if (st.imgOk === null) $('#tImg').hidden = true;
   render();
