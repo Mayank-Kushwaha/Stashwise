@@ -5,7 +5,7 @@ import { get, set, getCfg, saveCfg } from '../core/kv.js';
 import { S, tx, live, put, persist, push, sync } from '../core/store.js';
 import { index } from '../core/topics.js';
 import { kw, rrf } from '../core/search.js';
-import { saveUrl, edit, pin, remove, retry, ask, semantic, preview, applyMoves } from '../core/save.js';
+import { saveUrl, edit, pin, remove, retry, ask, semantic, preview, applyMoves, moveReels } from '../core/save.js';
 import * as G from '../core/gist.js';
 import { embed, gen } from '../core/ai.js';
 import * as IM from '../core/images.js';
@@ -145,6 +145,7 @@ async function doSync(manual) {
 }
 
 async function search(deep) {
+  if (st.view === 'reels') return RV.search($('#q').value.trim());
   st.q = $('#q').value.trim();
   st.fused = null;
   st.lim = 120;
@@ -424,7 +425,9 @@ document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
   document.body.classList.toggle('asking', st.view === 'ask');
   document.body.classList.toggle('reeling', st.view === 'reels');
   if (st.view === 'ask' && matchMedia('(hover:hover)').matches) $('#aq').focus();
-  if (st.view === 'reels') RV.render();
+  $('#q').placeholder = st.view === 'reels' ? 'Search your reels' : 'Search your library';
+  if (st.view === 'reels') RV.search($('#q').value.trim());
+  else if (st.q !== $('#q').value.trim()) search(false);
 });
 $('#af').onsubmit = e => { e.preventDefault(); const q = $('#aq').value.trim(); if (q) doAsk(q); };
 $('#add').onclick = () => $('#dAdd').showModal();
@@ -449,6 +452,10 @@ $('#dAdd').onclose = async e => {
   const u = $('#fAdd').elements.u.value;
   $('#fAdd').reset();
   const r = await busy('Saving', async () => saveUrl(u, await getCfg()));
+  if (r?.reel) {
+    document.querySelector('[data-v=reels]').click();
+    return toast({ ok: 'Saved to Reels. Analysing…', dup: 'This reel is already saved', bad: 'Not a valid reel link' }[r.st] || 'Saved');
+  }
   if (r) { toast({ ok: 'Saved', dup: 'Already saved', denied: 'Blocked: private or never-send site', bad: 'Not a valid web address' }[r.st]); render(); }
 };
 $('#dSet').onclose = async e => {
@@ -550,7 +557,7 @@ $('#kb').onclick = openKeys;
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && document.body.classList.contains('nav')) return nav(false);
   if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]') || e.target.closest?.('input,textarea')) return;
-  const go = { '/': () => { document.querySelector('[data-v=lib]').click(); $('#q').focus(); }, '?': openKeys,
+  const go = { '/': () => { if (st.view !== 'reels') document.querySelector('[data-v=lib]').click(); $('#q').focus(); }, '?': openKeys,
     a: () => document.querySelector('[data-v=ask]').click(), n: () => $('#dAdd').showModal() }[e.key.toLowerCase()];
   if (go) { e.preventDefault(); go(); }
 });
@@ -588,25 +595,28 @@ $('#reUndo').onclick = async () => {
   if (!X?.runtime?.id && location.protocol === 'https:' && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   const c = await getCfg();
   const sh = new URLSearchParams(location.search);
-  // Android Share sends ?url=...&title=CAPTION&text=FULL_CAPTION. Extract all three.
+  // Android Share sends ?url=…&title=…&text=…. Instagram usually puts only the link in `text`.
   const shUrl   = sh.get('url')   || '';
   const shTitle = sh.get('title') || '';
   const shText  = sh.get('text')  || '';
-  // The URL may appear in the text field (some share intents embed it there).
-  const urlMatch = (shUrl || shText).match(/https?:\/\/\S+/)?.[0];
-  // Caption: prefer text (longer), fall back to title. Strip the URL itself from the text.
-  const shCaption = (shText.length > shTitle.length ? shText : shTitle).replace(urlMatch || '', '').trim();
-  const shared = urlMatch;
+  const urls = [shUrl, shText, shTitle].join(' ').match(/https?:\/\/[^\s"'<>]+/g) || [];
+  const shared = urls.find(isReel) || urls[0];
+  // Caption: the longer of text/title, without links and without share boilerplate ("Check out this reel").
+  const shCaption = (shText.length > shTitle.length ? shText : shTitle)
+    .replace(/https?:\/\/[^\s"'<>]+/g, '')
+    .replace(/^\s*(check out|watch|see)\b[^\n]{0,60}?\b(reel|post|video)\b[^\n]{0,40}?(on instagram)?[\s:!.-]*/i, '')
+    .trim();
+  RV.init(toast);
   if (shared) {
     history.replaceState(null, '', location.pathname);
     if (isReel(shared)) {
-      const R = await import('../core/reels.js');
-      await R.saveReel({ url: shared, caption: shCaption, thumb: '', by: '', reelId: '' }, await getCfg());
+      const r = await RV.saveShared(shared, shCaption, c);
       document.querySelector('[data-v=reels]').click();
+      toast({ ok: 'Saved to Reels. Analysing…', dup: 'This reel is already saved', bad: 'Not a valid reel link' }[r.st] || 'Saved');
     } else { $('#fAdd').elements.u.value = shared; $('#dAdd').showModal(); }
   } else if (!c.gh || !c.gem) openSettings();
-  RV.init(toast);
-  RV.init(toast);
+  // Reels saved as library links by older versions move to the Reels tab.
+  moveReels(c).then(n => { if (n) { render(); if (st.view === 'reels') RV.render(); toast(`Moved ${n} Instagram ${n === 1 ? 'reel' : 'reels'} to the Reels tab`); } }).catch(() => {});
   doSync();
   setInterval(() => document.visibilityState === 'visible' && doSync(), 5 * 60e3);
   let last = Date.now();

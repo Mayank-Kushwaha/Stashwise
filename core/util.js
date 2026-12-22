@@ -7,7 +7,7 @@ const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ESC[c]);
 export const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
-const TRACK = /^(utm_|fbclid$|gclid$|mc_[ce]id$|igshid$|ref$|ref_src$)/i;
+const TRACK = /^(utm_|fbclid$|gclid$|mc_[ce]id$|igshid$|igsh$|ref$|ref_src$)/i;
 /** Canonical form of a URL used for dedupe. Returns '' for non-http(s). */
 export function normUrl(u) {
   try {

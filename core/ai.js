@@ -41,7 +41,7 @@ export const gen = async (c, input, schema) =>
   parseJson(text(await run(c, input, { response_format: { type: 'text', mime_type: 'application/json', schema } })));
 
 /** Gemini fetches the page itself (used where we can't scrape: PWA, link right-click). */
-export const genUrl = async (c, input) => parseJson(text(await run(c, input, { tools: [{ type: 'url_context' }] })));
+export const genUrl = async (c, input, tools = [{ type: 'url_context' }]) => parseJson(text(await run(c, input, { tools })));
 
 export async function embed(c, t) {
   const j = await post(c, `models/${c.emb}:embedContent`, { content: { parts: [{ text: t }] }, output_dimensionality: c.dim });

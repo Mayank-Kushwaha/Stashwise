@@ -1,7 +1,7 @@
 // Reels dashboard view: renders the Reels tab and handles all its interactions.
 import { esc, host, clip, normUrl } from '../core/util.js';
 import { getCfg } from '../core/kv.js';
-import { saveReel, listReels, getReels, deleteReel, dueSoon, isReel } from '../core/reels.js';
+import { saveReel, getReels, deleteReel, dueSoon, isReel, reanalyse, searchReels } from '../core/reels.js';
 
 const ic = n => `<svg><use href="#i-${n}"/></svg>`;
 const safe = u => /^https?:\/\//i.test(u) ? esc(u) : '#';
@@ -46,6 +46,8 @@ function reelCard(r) {
       <h3 class="rtitle">${esc(r.title || 'Reel')}</h3>
       ${r.by ? `<p class="rby">@${esc(r.by)}</p>` : ''}
       ${r.summary ? `<p class="rsumm">${esc(r.summary)}</p>` : ''}
+      ${r.points?.length ? `<ul class="rpts">${r.points.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
+      ${r.nocap && !r.pend ? `<p class="rnocap">Couldn't read this reel's caption.<button class="btn ghost sm" data-rre="${esc(r.id)}">Try again</button><button class="btn ghost sm" data-rcapt="${esc(r.id)}">Paste caption</button></p>` : ''}
       ${r.caption ? `<details class="rcap"><summary>Caption</summary><p>${esc(clip(r.caption, 400))}</p></details>` : ''}
       ${r.entities?.length ? `<div class="ents">${r.entities.map(entityCard).join('')}</div>` : ''}
       ${r.tags?.length ? `<div class="tg">${r.tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
@@ -54,24 +56,48 @@ function reelCard(r) {
 }
 
 let curCat = 'all';
+let curQ = '';
 let reelsMap = {};
+let renderTimer;
+
+/** Filter reels by a keyword query (from the top search bar). */
+export function search(q) { curQ = q || ''; return render(); }
+
+/** Save a reel shared from the phone and refresh the view while the AI analyses it. */
+export async function saveShared(url, caption, c) {
+  const r = await saveReel({ url, caption }, c);
+  if (r.st === 'ok') watchPending();
+  return r;
+}
+
+// While any reel is still "Analysing…", re-render every 3 s so the AI result appears without a reload.
+function watchPending() {
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(async () => {
+    if (!document.querySelector('#reels')?.hidden) await render();
+    if (Object.values(await getReels()).some(r => r.pend && !r.del)) watchPending();
+  }, 3000);
+}
 
 export async function render() {
   reelsMap = await getReels();
   const all = Object.values(reelsMap).filter(r => !r.del);
   const dueList = dueSoon(reelsMap);
   const filter = r => curCat === 'all' ? true : curCat === 'due' ? !!r.reminder_date : r.category === curCat;
-  const rows = all.filter(filter).sort((a, b) => b.ts - a.ts);
+  const rows = curQ ? searchReels(all.filter(filter), curQ) : all.filter(filter).sort((a, b) => b.ts - a.ts);
   const counts = {};
   for (const k of Object.keys(CATS)) counts[k] = k === 'all' ? all.length : k === 'due' ? dueList.length : all.filter(r => r.category === k).length;
   $('#reelsSide').innerHTML = Object.entries(CATS).map(([k, v]) => `<button class="it${curCat === k ? ' on' : ''}${k === 'due' && dueList.length ? ' warn' : ''}" data-rcat="${k}">${ic(v.icon)}<span>${v.label}</span><i>${counts[k]}</i></button>`).join('');
-  const title = CATS[curCat]?.label || 'All reels';
+  const title = curQ ? `Reels matching “${curQ}”` : CATS[curCat]?.label || 'All reels';
   $('#reelsVt').textContent = title;
   $('#reelsVs').textContent = `${rows.length} ${rows.length === 1 ? 'reel' : 'reels'}`;
   $('#reelsDueLink').onclick = () => { document.querySelector('[data-rcat=due]').click(); };
   if (dueList.length) $('#reelsDueTxt').textContent = `${dueList.length} upcoming ${dueList.length === 1 ? 'reminder' : 'reminders'} this week`;
   $('#reelsDue').hidden = !dueList.length;
-  $('#reelCards').innerHTML = rows.length ? rows.map(reelCard).join('') : `<div class="empty"><span class="badge">${ic('film')}</span><h3>No reels yet</h3><p>On Instagram, click the extension toolbar icon or right-click → "Save reel". On the phone, use the Share menu.</p></div>`;
+  $('#reelCards').innerHTML = rows.length ? rows.map(reelCard).join('')
+    : curQ ? `<div class="empty"><span class="badge">${ic('search')}</span><h3>No matching reels</h3><p>Try another word: titles, tags, summaries, captions and creators are searched.</p></div>`
+      : `<div class="empty"><span class="badge">${ic('film')}</span><h3>No reels yet</h3><p>On Instagram, click the extension toolbar icon or right-click → "Save reel". On the phone, use the Share menu.</p></div>`;
+  if (all.some(r => r.pend)) watchPending();
 }
 
 export function init(toast) {
@@ -87,6 +113,23 @@ export function init(toast) {
   $('#reelCards').addEventListener('click', async e => {
     const del = e.target.closest('[data-rdel]');
     if (del) { if (!confirm('Delete this reel?')) return; await deleteReel(del.dataset.rdel); await render(); toast('Deleted'); return; }
+    const re = e.target.closest('[data-rre]');
+    if (re) {
+      toast('Analysing again…');
+      const ok = await reanalyse(re.dataset.rre).catch(() => false);
+      await render();
+      return toast(ok ? 'Reel analysed' : 'Still couldn\'t read it. Use Paste caption, or save it from the reel page with the extension.');
+    }
+    const cp = e.target.closest('[data-rcapt]');
+    if (cp) {
+      const r = reelsMap[cp.dataset.rcapt];
+      const caption = prompt('Paste the reel\'s caption (in Instagram: tap "more" under the reel, then copy the text):', '');
+      if (!r || !caption?.trim()) return;
+      const res = await saveReel({ url: r.url, caption: caption.trim() }, await getCfg());
+      toast(res.st === 'ok' ? 'Caption added. Analysing…' : 'Caption is too short to describe the reel');
+      if (res.st === 'ok') watchPending();
+      return render();
+    }
     const sv = e.target.closest('[data-entsave]');
     if (sv) {
       const url = normUrl(sv.dataset.entsave.startsWith('http') ? sv.dataset.entsave : 'https://' + sv.dataset.entsave);

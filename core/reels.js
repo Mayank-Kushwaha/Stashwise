@@ -1,38 +1,79 @@
 // Instagram Reels save and analysis pipeline. No video download, no session tokens.
 // Source of truth: the reel URL and caption text from the page. One Gemini call per reel.
-import { clip, normUrl, idOf } from './util.js';
+import { clip, idOf } from './util.js';
 import { getCfg, get as kvGet, set as kvSet } from './kv.js';
 import { gen, genUrl } from './ai.js';
 import { setReelsDirty, push } from './store.js';
 
-// ---- Reel ID ----------------------------------------------------------------
-const reelIdOf = url => url.match(/\/reels?\/([A-Za-z0-9_-]+)/)?.[1] || null;
-export const isReel = url => /instagram\.com\/reels?\//.test(url);
+// ---- Reel links -------------------------------------------------------------
+// Links seen in the wild, on www., m., or no subdomain (and instagr.am):
+//   /reel/ID  /reels/ID  /p/ID  /tv/ID   (posts and reels)
+//   /share/reel/CODE  /share/p/CODE  /share/CODE   (newer "Share to…" links from the mobile app)
+// Query strings (?igsh=…, ?utm_source=…) are tracking noise and are dropped.
+const IG = /^https?:\/\/(?:(?:www|m)\.)?(?:instagram\.com|instagr\.am)\/(share\/(?:reels?\/|p\/)?|reels?\/|p\/|tv\/)([A-Za-z0-9_-]{5,})/i;
+export const isReel = url => IG.test(String(url || '').trim());
 
-// ---- Schema -----------------------------------------------------------------
+/** Canonical reel URL used for storage and dedupe. '' if not an Instagram post/reel link. */
+export function reelUrl(u) {
+  const m = String(u || '').trim().match(IG);
+  if (!m) return '';
+  const kind = m[1].toLowerCase();
+  if (kind.startsWith('share')) return `https://instagram.com/share/${kind.includes('p/') ? 'p/' : kind.includes('reel') ? 'reel/' : ''}${m[2]}`;
+  // /reel/ and /reels/ are the same page; /reels/ matches the IDs of reels saved by earlier versions.
+  return `https://instagram.com/${kind === 'p/' ? 'p' : kind === 'tv/' ? 'tv' : 'reels'}/${m[2]}`;
+}
+const reelIdOf = url => String(url || '').match(IG)?.[2] || '';
+const isShareLink = url => /instagram\.com\/share\//i.test(url);
+/** Public embed page with the caption; easier for Gemini to read than the login-walled reel page. */
+const embedUrl = url => isShareLink(url) ? '' : url.replace(/\/reels\//, '/reel/') + '/embed/captioned/';
+
+// ---- Schema and prompts -----------------------------------------------------
+const CATS = ['jobs', 'websites', 'event', 'movies', 'random'];
 const S_STR = { type: 'string' };
 const REEL_SCHEMA = {
   type: 'object',
   properties: {
-    title:    S_STR, summary: S_STR,
-    category: { type: 'string', enum: ['jobs', 'websites', 'event', 'movies', 'random'] },
+    title: S_STR, summary: S_STR,
+    points: { type: 'array', items: S_STR },
+    category: { type: 'string', enum: CATS },
     entities: { type: 'array', items: { type: 'object', properties: { name: S_STR, type: S_STR, url_hint: S_STR, note: S_STR }, required: ['name', 'type'] } },
     reminder_date: S_STR,
     tags: { type: 'array', items: S_STR },
   },
-  required: ['title', 'summary', 'category', 'entities', 'tags'],
+  required: ['title', 'summary', 'points', 'category', 'entities', 'tags'],
 };
 
-const PROMPT_WITH_CAPTION = (caption, url) =>
-  `You are analysing an Instagram reel. URL: ${url}.\n\nCaption and hashtags:\n${caption.slice(0, 2000)}\n\n` +
-  `Return JSON: title (<=80 chars), summary (1-2 sentences, <=240 chars), category (jobs|websites|event|movies|random), entities (array of {name,type,url_hint,note} for websites/apps/jobs/movies/events mentioned), reminder_date (YYYY-MM-DD if a specific date mentioned, else ""), tags (3-6 lowercase). JSON only.`;
+const FIELDS =
+  `Return JSON with:\n` +
+  `- title: specific title, max 80 chars, naming the real subject (e.g. "Free AI tool that removes video backgrounds", never "Cool reel").\n` +
+  `- summary: 2-4 sentences, max 500 chars: what the reel shows or teaches and why it is useful. Be concrete: names, numbers, steps, prices, places, dates.\n` +
+  `- points: up to 5 key takeaways, each max 120 chars ([] if none).\n` +
+  `- category: jobs (hiring, openings, internships, career advice) | websites (websites, apps, tools, AI tools, software, online resources) | event (something happening at a date or place) | movies (movies, shows, series, trailers) | random (anything else).\n` +
+  `- entities: websites, apps, tools, companies, jobs, movies or events mentioned, as {name, type (website|app|job|movie|event|company), url_hint (domain or URL if known, else ""), note (what it is, max 180 chars)}.\n` +
+  `- reminder_date: YYYY-MM-DD if a specific upcoming date (deadline, release, event) is mentioned, else "".\n` +
+  `- tags: 5-10 lowercase search keywords: the main subject, the format (tutorial, review, recipe, news, tips…), named tools/people/places, and words someone would type to find this reel later. No "#", and no generic tags like reel, instagram, viral, fyp, trending.\n` +
+  `Use only facts from the reel. Do not invent details.`;
 
-const PROMPT_URL_ONLY = url =>
-  `Fetch this Instagram reel page and analyse its caption and content: ${url}\n\n` +
-  `Return JSON: title (<=80 chars), summary (1-2 sentences, <=240 chars), category (jobs|websites|event|movies|random), entities (array of {name,type,url_hint,note} for websites/apps/jobs/movies/events mentioned), reminder_date (YYYY-MM-DD if a specific date mentioned, else ""), tags (3-6 lowercase). JSON only.`;
+const PROMPT_WITH_CAPTION = (r, caption) =>
+  `You are filing an Instagram reel into a personal library so it is easy to find later by search.\n` +
+  `Reel URL: ${r.url}${r.by ? `\nCreator: @${r.by}` : ''}\n\nCaption and hashtags:\n${caption.slice(0, 2000)}\n\n${FIELDS}\nJSON only.`;
 
-// A caption that is only hashtags or very short has no real content.
-const hasRealCaption = c => c && c.replace(/#\S+/g, '').replace(/\s+/g, '').length > 15;
+const PROMPT_URL_ONLY = r => {
+  const emb = embedUrl(r.url);
+  return `You are filing an Instagram reel into a personal library so it is easy to find later by search.\n` +
+    `Read the reel's caption and content from ${emb ? `${emb} (public embed page with the caption) or ` : ''}${r.url}. ` +
+    `You may also search the web for this exact reel.\n` +
+    `If you cannot find this reel's actual caption or content, reply with exactly {"found": false} and nothing else. Never guess from the URL alone.\n` +
+    `Otherwise reply with "found": true plus these fields.\n${FIELDS}\nReply with the JSON object only.`;
+};
+
+// A caption that is only hashtags or very short has little content, but its hashtags still help.
+const hasRealCaption = c => !!c && c.replace(/#\S+/g, '').replace(/\s+/g, '').length > 15;
+const hasHashtags = c => /#[\p{L}\p{N}_]{2,}/u.test(c || '');
+
+const JUNK_TAGS = new Set(['reel', 'reels', 'instagram', 'insta', 'ig', 'viral', 'fyp', 'foryou', 'foryoupage', 'trending', 'explore', 'explorepage']);
+const cleanTags = t => [...new Set((Array.isArray(t) ? t : [])
+  .map(x => clip(String(x).replace(/^#+/, ''), 30).toLowerCase()).filter(x => x && !JUNK_TAGS.has(x)))].slice(0, 10);
 
 // ---- Storage ----------------------------------------------------------------
 export async function listReels() { return Object.values(await kvGet('reels') || {}); }
@@ -79,14 +120,31 @@ export function extractReel() {
 }
 
 // ---- Save ----------------------------------------------------------------
+/** raw = URL string or {url, caption, thumb, by, reelId}. Returns {st: ok|dup|bad, id}. */
 export async function saveReel(raw, c) {
-  const url = normUrl((raw.url || raw).replace(/\/reel\//, '/reels/'));
+  const r0  = typeof raw === 'string' ? { url: raw } : raw || {};
+  const url = reelUrl(r0.url);
   if (!url) return { st: 'bad' };
   const id  = await idOf(url);
+  const reelId = r0.reelId || reelIdOf(url);
   const map = await getReels();
-  if (map[id] && !map[id].del) return { st: 'dup', id };
+  const prev = map[id] && !map[id].del ? map[id]
+    : Object.values(map).find(r => !r.del && reelId && r.reelId === reelId);
+  const caption = clip(r0.caption || '', 2000);
+  if (prev) {
+    // Saved before without a caption (typical for a phone share). If this save brings the caption
+    // (e.g. the extension on the open reel page), fill it in and analyse again.
+    if (!hasRealCaption(prev.caption) && hasRealCaption(caption)) {
+      Object.assign(prev, { caption, thumb: r0.thumb || prev.thumb, by: r0.by || prev.by, pend: 1, nocap: 0, u: Date.now() });
+      await saveReels(map);
+      enrichReel(prev.id, c).catch(() => {});
+      flushReels(c);
+      return { st: 'ok', id: prev.id };
+    }
+    return { st: 'dup', id: prev.id };
+  }
   const now = Date.now();
-  map[id] = { id, url, reelId: raw.reelId || reelIdOf(url) || '', caption: clip(raw.caption || '', 2000), thumb: raw.thumb || '', by: raw.by || '', ts: now, u: now, pend: 1, category: 'random', title: 'Reel', summary: '', entities: [], tags: [], reminder_date: '' };
+  map[id] = { id, url, reelId, caption, thumb: r0.thumb || '', by: r0.by || '', ts: now, u: now, pend: 1, category: 'random', title: 'Instagram reel', summary: '', points: [], entities: [], tags: [], reminder_date: '' };
   await saveReels(map);
   enrichReel(id, c).catch(() => {});
   flushReels(c);
@@ -103,45 +161,62 @@ export async function deleteReel(id) {
 }
 
 // ---- Enrich ----------------------------------------------------------------
+/** Ask Gemini to read the reel itself (phone shares usually carry only the link). null = not found. */
+async function analyseByUrl(c, r) {
+  // Search grounding helps find the caption when Instagram blocks the fetch. If the model or key
+  // doesn't allow combining tools, retry with URL reading only.
+  for (const tools of [[{ type: 'url_context' }, { type: 'google_search' }], [{ type: 'url_context' }]]) {
+    try {
+      const a = await genUrl(c, PROMPT_URL_ONLY(r), tools);
+      return a && a.found !== false && a.title && a.summary ? a : null;
+    } catch (e) {
+      if ([429, 401, 403].includes(e.status)) throw e;
+    }
+  }
+  return null;
+}
+
 export async function enrichReel(id, c) {
   if (!c.gem) return false;
   const map = await getReels();
   const r   = map[id];
   if (!r || !r.pend) return false;
-  let a;
+  let a = null;
   try {
-    // If we have real caption text (desktop or Android share with text), use direct structured generation.
-    // If caption is missing or hashtag-only (most mobile shares), use URL context — Gemini tries to fetch
-    // the page. Instagram blocks its crawler, so this usually returns empty too. That's the platform limit.
-    // We still try because some reels are reachable by Gemini's index cache.
-    if (hasRealCaption(r.caption)) {
-      a = await gen(c, PROMPT_WITH_CAPTION(r.caption, r.url), REEL_SCHEMA);
-    } else {
-      try {
-        a = await genUrl(c, PROMPT_URL_ONLY(r.url));
-        if (!a.title) throw new Error('empty');
-      } catch {
-        // Gemini couldn't fetch the page either; fall back to caption-only analysis (which may be hashtags only).
-        const fallbackCaption = r.caption || '(no caption)';
-        a = await gen(c, PROMPT_WITH_CAPTION(fallbackCaption, r.url), REEL_SCHEMA);
-      }
+    if (hasRealCaption(r.caption)) a = await gen(c, PROMPT_WITH_CAPTION(r, r.caption), REEL_SCHEMA);
+    else {
+      a = await analyseByUrl(c, r);
+      // Hashtags alone still say what the reel is about.
+      if (!a && hasHashtags(r.caption)) a = await gen(c, PROMPT_WITH_CAPTION(r, r.caption), REEL_SCHEMA);
     }
   } catch (e) {
     if (![429, 401, 403].includes(e.status)) { r.pend = 0; map[id] = r; await saveReels(map); }
     throw e;
   }
-  r.pend          = 0;
-  r.title         = clip(a.title   || r.title, 80);
-  r.summary       = clip(a.summary || '',       240);
-  r.category      = ['jobs', 'websites', 'event', 'movies', 'random'].includes(a.category) ? a.category : 'random';
-  r.entities      = (Array.isArray(a.entities) ? a.entities : []).slice(0, 15).map(e => ({ name: clip(e.name, 60), type: e.type || 'website', url_hint: clip(e.url_hint || '', 200), note: clip(e.note || '', 180) }));
-  r.tags          = (Array.isArray(a.tags) ? a.tags : []).slice(0, 6).map(t => clip(t, 24).toLowerCase()).filter(Boolean);
-  r.reminder_date = a.reminder_date?.match(/^\d{4}-\d{2}-\d{2}$/) ? a.reminder_date : '';
-  r.u = Date.now();
-  map[id] = r;
-  await saveReels(map);
+  const cur = (await getReels())[id];
+  if (!cur || cur.del) return false;
+  cur.pend = 0;
+  cur.u = Date.now();
+  if (!a) {
+    // Nothing readable: keep the reel (it's still in the Reels tab) and say how to fill it in. No guessing.
+    cur.nocap = 1;
+    cur.title = cur.by ? `Reel by @${cur.by}` : 'Instagram reel';
+    cur.summary = '';
+  } else {
+    cur.nocap = 0;
+    cur.title         = clip(a.title || cur.title, 80);
+    cur.summary       = clip(a.summary || '', 500);
+    cur.points        = (Array.isArray(a.points) ? a.points : []).map(p => clip(p, 120)).filter(Boolean).slice(0, 5);
+    cur.category      = CATS.includes(a.category) ? a.category : 'random';
+    cur.entities      = (Array.isArray(a.entities) ? a.entities : []).filter(e => e?.name).slice(0, 15).map(e => ({ name: clip(e.name, 60), type: clip(e.type || 'website', 20).toLowerCase(), url_hint: clip(e.url_hint || '', 200), note: clip(e.note || '', 180) }));
+    cur.tags          = cleanTags(a.tags);
+    cur.reminder_date = a.reminder_date?.match(/^\d{4}-\d{2}-\d{2}$/) ? a.reminder_date : '';
+  }
+  const m2 = await getReels();
+  m2[id] = cur;
+  await saveReels(m2);
   flushReels(c);
-  return true;
+  return !!a;
 }
 
 export async function retryReels() {
@@ -155,7 +230,38 @@ export async function retryReels() {
   return n;
 }
 
+/** Re-run AI analysis on one reel (e.g. after the first attempt couldn't read it). */
+export async function reanalyse(id) {
+  const c = await getCfg();
+  const map = await getReels();
+  if (!map[id] || map[id].del) return false;
+  map[id].pend = 1;
+  await saveReels(map);
+  return enrichReel(id, c);
+}
+
+// ---- Search (local, no AI) -------------------------------------------------
+/** Keyword search over reels: every word must match somewhere; title and tags rank higher. */
+export function searchReels(list, q) {
+  const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return list;
+  const fields = r => [
+    [r.title, 3], [(r.tags || []).join(' '), 2], [r.summary, 1.5], [(r.points || []).join(' '), 1],
+    [(r.entities || []).map(e => `${e.name} ${e.note}`).join(' '), 1.5], [r.by, 1], [r.caption, 0.5], [r.category, 0.5],
+  ].map(([t, w]) => [String(t || '').toLowerCase(), w]);
+  return list.map(r => {
+    const f = fields(r);
+    let s = 0;
+    for (const w of words) {
+      const hit = f.reduce((a, [t, wt]) => a + (t.includes(w) ? wt : 0), 0);
+      if (!hit) return null;
+      s += hit;
+    }
+    return [r, s];
+  }).filter(Boolean).sort((a, b) => b[1] - a[1] || b[0].ts - a[0].ts).map(x => x[0]);
+}
+
 // ---- Due-soon filter -------------------------------------------------------
 const today   = () => new Date().toISOString().slice(0, 10);
 const addDays = (d, n) => new Date(new Date(d).getTime() + n * 864e5).toISOString().slice(0, 10);
-export const dueSoon = (map, days = 7) => Object.values(map).filter(r => r.reminder_date && r.reminder_date >= today() && r.reminder_date <= addDays(today(), days));
+export const dueSoon = (map, days = 7) => Object.values(map).filter(r => !r.del && r.reminder_date && r.reminder_date >= today() && r.reminder_date <= addDays(today(), days));

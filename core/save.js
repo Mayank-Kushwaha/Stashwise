@@ -5,6 +5,7 @@ import { S, tx, put, persist, push, live } from './store.js';
 import { gen, genUrl, embed, docText, queryText, clean, SCHEMA, ASK, FIELDS } from './ai.js';
 import { enc, nearest } from './vec.js';
 import { index, place, reorg, TH } from './topics.js';
+import { isReel, saveReel } from './reels.js';
 
 const th = c => ({ ...TH, fit: c.fit, merge: c.merge });
 
@@ -51,8 +52,10 @@ export async function savePage(p, c) {
   return add(url, p.title, p.desc, digest(p), c, { img: p.img || '', ico: p.ico || '' });
 }
 
-/** Save by URL only; Gemini reads the page. Used for the PWA and link right-click. */
+/** Save by URL only; Gemini reads the page. Used for the PWA and link right-click.
+ *  Instagram reel/post links go to the Reels tab instead (result has reel: 1). */
 export async function saveUrl(raw, c) {
+  if (isReel(raw)) return { ...(await saveReel({ url: raw }, c)), reel: 1 };
   const url = normUrl(raw);
   if (!url) return { st: 'bad' };
   if (denied(url, c.deny)) return { st: 'denied' };
@@ -89,6 +92,23 @@ export async function enrich(id, c) {
     await persist();
     return true;
   });
+}
+
+/** Move Instagram reels that older versions saved as library links into the Reels tab. Returns how many moved. */
+export async function moveReels(c) {
+  const misfiled = await tx(() => live().filter(b => isReel(b.url)).map(b => b.url));
+  let n = 0;
+  for (const url of misfiled) {
+    const r = await saveReel({ url }, c).catch(() => ({ st: 'bad' }));
+    if (r.st !== 'ok' && r.st !== 'dup') continue; // keep the bookmark if the reel couldn't be stored
+    await tx(async () => {
+      for (const b of live().filter(b => b.url === url)) { put({ id: b.id, del: 1, u: Date.now() }); delete S.q[b.id]; }
+      await persist();
+    });
+    n++;
+  }
+  if (n) await push().catch(() => {});
+  return n;
 }
 
 /** Retry everything still queued (rate-limited or offline earlier). */

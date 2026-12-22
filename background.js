@@ -2,7 +2,7 @@
 import { X } from './core/util.js';
 import { getCfg } from './core/kv.js';
 import { extractPage } from './extractor.js';
-import { savePage, saveUrl, retry } from './core/save.js';
+import { savePage, saveUrl, retry, moveReels } from './core/save.js';
 import { sync } from './core/store.js';
 import { backfill } from './core/images.js';
 import { nightly } from './core/watch.js';
@@ -84,6 +84,7 @@ X.alarms.onAlarm.addListener(async a => {
   if (!menusRegistered) { await registerMenus(); menusRegistered = true; }
   if (a.name !== 'sync') return;
   await sync().catch(() => {});
+  await moveReels(await getCfg()).catch(() => {});
   await retry().catch(() => {});
   await backfill().catch(() => {});
   await nightly().catch(() => {});
