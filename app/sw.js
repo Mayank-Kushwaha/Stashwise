@@ -1,7 +1,7 @@
 // PWA service worker: caches only this app's own files. API calls are never cached.
 // Network first, cache as offline fallback: an installed app (and the Share target) always runs the
 // latest deployed code instead of a stale cached copy.
-const V = 'stashwise-v7';
+const V = 'stashwise-v8';
 const SHELL = ['./', 'index.html', 'theme.js', 'app.css', 'app.js', 'reels-view.js', 'badimg.js', 'manifest.webmanifest', '../core/util.js', '../core/images.js', '../core/watch.js', '../core/reels.js', '../core/reelread.js', '../core/kv.js', '../core/vec.js', '../core/merge.js', '../core/search.js', '../core/topics.js', '../core/gist.js', '../core/ai.js', '../core/store.js', '../core/save.js', '../icons/icon192.png', '../icons/brand-64.png', '../icons/favicon-32.png', '../icons/favicon-16.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));

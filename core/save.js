@@ -1,5 +1,5 @@
 // Save pipeline: scrape -> store locally -> one Gemini call (title/desc/topic) -> one embedding -> sync.
-import { clip, host, normUrl, idOf, denied } from './util.js';
+import { clip, host, normUrl, idOf, denied, imgSrc } from './util.js';
 import { getCfg } from './kv.js';
 import { S, tx, put, persist, push, live } from './store.js';
 import { gen, genUrl, embed, docText, queryText, clean, SCHEMA, ASK, FIELDS } from './ai.js';
@@ -49,7 +49,7 @@ export async function savePage(p, c) {
   const url = normUrl(p.url);
   if (!url) return { st: 'bad' };
   if (denied(url, c.deny)) return { st: 'denied' };
-  return add(url, p.title, p.desc, digest(p), c, { img: p.img || '', ico: p.ico || '' });
+  return add(url, p.title, p.desc, digest(p), c, { img: imgSrc(p.img), ico: imgSrc(p.ico) });
 }
 
 /** Save by URL only; Gemini reads the page. Used for the PWA and link right-click.

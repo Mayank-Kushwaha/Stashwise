@@ -1,6 +1,6 @@
 // Preview images for cards: og:image / twitter:image + site icon.
 // Backfill fetches a page's HTML (extension only, needs the optional all-sites permission). No AI calls.
-import { X, denied } from './util.js';
+import { X, denied, imgSrc } from './util.js';
 import { getCfg } from './kv.js';
 import { S, tx, put, persist, push, live } from './store.js';
 
@@ -32,7 +32,7 @@ export function parse(html, base) {
     if (sc > icoScore) { icoScore = sc; ico = href; }
   }
   const img = [...IMG.map(k => meta[k]), meta.src].find(Boolean);
-  return { img: img ? abs(img, base) : '', ico: abs(ico || '/favicon.ico', base) };
+  return { img: img ? imgSrc(abs(img, base)) : '', ico: imgSrc(abs(ico || '/favicon.ico', base)) };
 }
 
 export async function fetchMeta(url) {

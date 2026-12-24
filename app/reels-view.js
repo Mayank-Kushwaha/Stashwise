@@ -38,7 +38,7 @@ function reelCard(r) {
   const pend = r.pend ? `<span class="chip pend">Analysing…</span>` : '';
   const on = selection.sel.has(r.id);
   return `<article class="rcard${on ? ' selected' : ''}" data-id="${esc(r.id)}">
-    ${BI.ok(r.thumb) ? `<div class="rpv"><img src="${esc(r.thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></div>` : ''}
+    ${BI.src(r.thumb) ? `<div class="rpv"><img src="${esc(BI.src(r.thumb))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></div>` : ''}
     <div class="rbody">
       <div class="rh">
         <label class="rsel" title="Select"><input type="checkbox" class="selc" data-rsel="${esc(r.id)}"${on ? ' checked' : ''} aria-label="Select ${esc(r.title || 'reel')}"></label>

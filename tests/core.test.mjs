@@ -169,3 +169,17 @@ test('preview parse: og:image priority, relative URLs, entities, icon choice', a
 });
 
 test('idOf is stable per URL', async () => assert.equal(await idOf('https://a.com'), await idOf('https://a.com')));
+
+test('imgSrc: never loads localhost/private images, asks for https, rejects non-web addresses', async () => {
+  const { imgSrc } = await import('../core/util.js');
+  assert.equal(imgSrc('http://localhost:3000/images/biglogo-2x.png'), '');
+  assert.equal(imgSrc('http://127.0.0.1/a.png'), '');
+  assert.equal(imgSrc('http://192.168.1.5/a.png'), '');
+  assert.equal(imgSrc('http://[::1]/a.png'), '');
+  assert.equal(imgSrc('http://dev.local/a.png'), '');
+  assert.equal(imgSrc('http://example.com/a.png'), 'https://example.com/a.png');
+  assert.equal(imgSrc('https://cdn.example.com/a.png?x=1'), 'https://cdn.example.com/a.png?x=1');
+  assert.equal(imgSrc('data:image/png;base64,AAA'), '');
+  assert.equal(imgSrc(''), '');
+  assert.equal(imgSrc(undefined), '');
+});

@@ -33,6 +33,20 @@ export function denied(url, extra = '') {
     extra.split(',').map(s => s.trim().toLowerCase()).filter(Boolean).some(s => h.includes(s));
 }
 
+// localhost, private IP ranges and IP literals. Some sites ship preview tags pointing at their developer's
+// machine (e.g. http://localhost:3000/logo.png); loading those would make the browser contact the user's own computer.
+const PRIVATE = /^(localhost|.+\.(localhost|local|internal|lan)|0\.0\.0\.0)$|^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[)/i;
+/** Safe address for a preview image or icon: '' for non-web or private addresses; http upgraded to https
+ *  (the app is served over https, where the browser would upgrade or block it anyway). */
+export function imgSrc(u) {
+  try {
+    const x = new URL(u);
+    if (!/^https?:$/.test(x.protocol) || PRIVATE.test(x.hostname)) return '';
+    x.protocol = 'https:';
+    return x.href;
+  } catch { return ''; }
+}
+
 /** Pull the first JSON object out of model text (tolerates code fences). */
 export function parseJson(t) {
   const a = t.indexOf('{'), b = t.lastIndexOf('}');
