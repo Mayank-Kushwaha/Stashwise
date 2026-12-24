@@ -8,10 +8,12 @@ let aiFail = 0;
 const DEFAULT_AI = () => ({ title: 'Test', summary: 'A test reel.', points: [], category: 'random', entities: [], tags: ['test'], reminder_date: '' });
 let aiReply = DEFAULT_AI;
 const aiCalls = [];
+let igPages = () => null;
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url), body = init.body ? JSON.parse(init.body) : null;
   const ok = j => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => j });
   if (u.includes('api.github.com')) return ok({});
+  if (u.includes('instagram.com')) { const h = igPages(u); return { ok: h != null, status: h != null ? 200 : 404, url: u.replace('/share/reel/SHARE1', '/reel/REALID1'), text: async () => h || '' }; }
   if (u.includes('embedContent')) return ok({ embedding: { values: new Array(768).fill(0.1) } });
   if (u.includes('/interactions')) {
     if (aiFail) { aiFail--; return { ok: false, status: 429, headers: { get: () => null } }; }
@@ -206,4 +208,84 @@ test('reels: bulk category change with undo, bulk delete with restore', async ()
   await R.restoreReels(snap);
   m = await R.getReels();
   assert.ok(!m[a.id].del && m[a.id].title);
+});
+
+test('an AI reply that only describes a fetch failure is not used as the reel description', async () => {
+  assert.ok(R.looksFailed({ title: 'Instagram Reel Analysis', summary: 'Unable to fetch content from the provided Instagram URL due to access limitations.', tags: ['instagram', 'reel', 'unavailable'] }));
+  assert.ok(R.looksFailed({ title: 'Reel', summary: 'I could not access this page.' }));
+  assert.ok(!R.looksFailed({ title: 'Free AI tool to remove video backgrounds', summary: 'Shows a one-click web tool.', tags: ['ai tools'] }));
+  aiReply = b => b.tools ? { found: true, title: 'Instagram Reel Analysis', summary: 'Unable to fetch content from the provided Instagram URL due to access limitations.', points: [], category: 'random', entities: [], tags: ['unavailable'] } : DEFAULT_AI();
+  const r = await R.saveReel('https://www.instagram.com/reel/FAILMSG01/', c);
+  await R.enrichReel(r.id, c).catch(() => {});
+  aiReply = DEFAULT_AI;
+  const x = (await R.getReels())[r.id];
+  assert.equal(x.nocap, 1);
+  assert.equal(x.summary, '');
+});
+
+test('repairReels clears reels an older version analysed from an error message', async () => {
+  const { set } = await import('../core/kv.js');
+  const m = await R.getReels();
+  m.oldbad = { id: 'oldbad', url: 'https://instagram.com/reels/OLDBAD001', reelId: 'OLDBAD001', caption: '', ts: 1, u: 1, pend: 0, category: 'random', title: 'Instagram Reel Analysis', summary: 'Unable to fetch content from the provided Instagram URL due to access limitations.', tags: ['instagram', 'reel', 'unavailable'], entities: [] };
+  await set({ reels: m });
+  assert.equal(await R.repairReels(), 1);
+  const x = (await R.getReels()).oldbad;
+  assert.equal(x.nocap, 1);
+  assert.deepEqual(x.tags, []);
+  assert.equal(await R.repairReels(), 0, 'idempotent');
+});
+
+test('caption parsers: Instagram preview tags and the embed page', async () => {
+  const RR = await import('../core/reelread.js');
+  assert.deepEqual(RR.fromPreview('1,204 likes, 33 comments - techjobs.in on December 1, 2026: "Software engineer intern, ₹60,000 stipend. Apply by Jan 10 #jobs". '),
+    { caption: 'Software engineer intern, ₹60,000 stipend. Apply by Jan 10 #jobs', by: 'techjobs.in' });
+  assert.equal(RR.fromPreview('creator on Instagram: "Five free AI tools for video editing"').by, 'creator');
+  assert.equal(RR.fromPreview('Instagram'), null);
+  const e = RR.fromEmbed('<div class="Caption"><a class="CaptionUsername" href="/x">chef.a</a><br/>Creamy garlic pasta in 10 minutes &amp; 5 ingredients<div class="CaptionComments">12 comments</div></div>');
+  assert.deepEqual(e, { caption: 'Creamy garlic pasta in 10 minutes & 5 ingredients', by: 'chef.a' });
+});
+
+test('readCaptions (extension): resolves a share link, reads the caption, and re-analyses the reel', async () => {
+  const RR = await import('../core/reelread.js');
+  globalThis.chrome.permissions = { contains: async () => true };
+  igPages = u => u.includes('/reel/REALID1/embed/') ? '<div class="Caption"><a class="CaptionUsername">jobs.daily</a> Software engineer internship with a 60,000 stipend, apply now</div>'
+    : u.includes('/share/reel/SHARE1') ? '<html><meta property="og:image" content="https://cdn.example/t.jpg"></html>' : null;
+  const r = await R.saveReel('https://www.instagram.com/share/reel/SHARE1/', c);
+  await R.enrichReel(r.id, c).catch(() => {});
+  aiReply = b => b.tools ? { found: false } : { ...DEFAULT_AI(), title: 'Software engineer internship', category: 'jobs' };
+  // the no-caption analysis already ran with the default reply; force the "needs caption" state
+  const { set } = await import('../core/kv.js'); const m = await R.getReels(); Object.assign(m[r.id], { nocap: 1, pend: 0, caption: '' }); await set({ reels: m });
+  const n = await RR.readCaptions({ ids: [r.id] });
+  assert.equal(n, 1);
+  await R.enrichReel(r.id, c).catch(() => {});
+  aiReply = DEFAULT_AI;
+  const x = (await R.getReels())[r.id];
+  assert.match(x.caption, /internship/);
+  assert.equal(x.by, 'jobs.daily');
+  assert.equal(x.thumb, 'https://cdn.example/t.jpg');
+  assert.equal(x.nocap, 0);
+  assert.equal(x.category, 'jobs');
+  delete globalThis.chrome.permissions; igPages = () => null;
+});
+
+test('failure detection ignores ordinary summaries that happen to use similar words', () => {
+  assert.ok(!R.looksFailed({ title: 'Flight deals', summary: 'Shows travel deals you cannot find on regular booking sites.' }));
+  assert.ok(!R.looksFailed({ title: 'Privacy VPN', summary: 'An app that helps bypass access restrictions on public Wi-Fi.' }));
+  assert.ok(R.looksFailed({ title: 'Reel', summary: 'The content is not available due to privacy restrictions.' }));
+  assert.ok(R.looksFailed({ title: 'Analysis', summary: "I couldn't access the Instagram page to read it." }));
+});
+
+test('caption readers: apostrophes in preview tags, and the JSON format of newer embed pages', async () => {
+  const RR = await import('../core/reelread.js');
+  const html = `<meta property="og:description" content="20 likes, 2 comments - chef.a on May 1, 2026: &quot;Don't skip the garlic, it's the whole dish&quot;">`;
+  const igOld = igPages;
+  globalThis.chrome.permissions = { contains: async () => true };
+  igPages = u => u.includes('/reel/APOS00001') && !u.includes('embed') ? html : null;
+  const r = await R.saveReel('https://www.instagram.com/reel/APOS00001/', c);
+  const { set } = await import('../core/kv.js'); const m = await R.getReels(); Object.assign(m[r.id], { nocap: 1, pend: 0 }); await set({ reels: m });
+  assert.equal(await RR.readCaptions({ ids: [r.id] }), 1);
+  assert.equal((await R.getReels())[r.id].caption, "Don't skip the garlic, it's the whole dish");
+  delete globalThis.chrome.permissions; igPages = igOld;
+  const js = 'window.x = "{\\"owner\\":{\\"id\\":\\"1\\",\\"username\\":\\"tool.finds\\"},\\"edge_media_to_caption\\":{\\"edges\\":[{\\"node\\":{\\"text\\":\\"5 free AI tools \\\\u2014 save this\\\\nfor later\\"}}]}}"';
+  assert.deepEqual(RR.fromEmbed(js), { caption: '5 free AI tools — save this\nfor later', by: 'tool.finds' });
 });

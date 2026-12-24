@@ -215,6 +215,7 @@ Vector file (`vec-<device>.json`): `{ "m": "gemini-embedding-2:768", "v": { "<id
 | `api.github.com`, `gist.githubusercontent.com` | Gist sync |
 | `generativelanguage.googleapis.com` | Gemini |
 | *Optional:* all `http`/`https` sites | Only after you click Enable: preview images for older bookmarks and address watch |
+| *Optional:* `instagram.com` | Only after you allow it (or Enable above): reads the caption of reels shared from the phone with only a link |
 
 ## Limits
 

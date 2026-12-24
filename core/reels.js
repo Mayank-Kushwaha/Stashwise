@@ -68,7 +68,20 @@ const PROMPT_URL_ONLY = r => {
 };
 
 // A caption that is only hashtags or very short has little content, but its hashtags still help.
-const hasRealCaption = c => !!c && c.replace(/#\S+/g, '').replace(/\s+/g, '').length > 15;
+export const hasRealCaption = c => !!c && c.replace(/#\S+/g, '').replace(/\s+/g, '').length > 15;
+
+// Gemini sometimes "analyses" its own failure ("Unable to fetch content … due to access limitations").
+// Such a reply describes the error, not the reel, so it is treated as "couldn't read it".
+// The pattern needs a failure verb aimed at the page itself, so a real summary such as
+// "deals you cannot find elsewhere" or "an app that bypasses access restrictions" is not caught.
+const FAIL = new RegExp([
+  String.raw`\b(unable to|could ?n['o]?t|can ?not|cannot|failed to|not able to|no access to)\b[^.]{0,40}?\b(fetch|access|retriev|read|load|analy[sz]|view|open)\w*\b[^.]{0,30}?\b(content|page|url|link|reel|video|post|instagram|caption)`,
+  String.raw`\bdue to (access|privacy|login) (limitation|restriction|requirement)s?`,
+  String.raw`\b(the )?(content|caption|page|reel|post) (is )?(not available|unavailable|inaccessible|not accessible)\b`,
+].join('|'), 'i');
+export const looksFailed = a => !a || FAIL.test(`${a.title || ''} ${a.summary || ''}`) ||
+  /^\s*(instagram\s+)?reels?(\s+(analysis|summary|content))?\s*$/i.test(a.title || '') ||
+  (Array.isArray(a.tags) && a.tags.includes('unavailable'));
 const hasHashtags = c => /#[\p{L}\p{N}_]{2,}/u.test(c || '');
 
 const JUNK_TAGS = new Set(['reel', 'reels', 'instagram', 'insta', 'ig', 'viral', 'fyp', 'foryou', 'foryoupage', 'trending', 'explore', 'explorepage']);
@@ -90,9 +103,20 @@ async function flushReels(c) {
 // ---- Extractor (injected into the tab, must be self-contained) ----------------
 export function extractReel() {
   const meta = n => document.querySelector(`meta[property="${n}"],meta[name="${n}"]`)?.content || '';
+  // Instagram's own link-preview tags: og:description = '12 likes, 3 comments - user on Dec 1, 2026: "caption"',
+  // og:title = 'user on Instagram: "caption"'. These are the most reliable source of the caption.
+  const fromMeta = () => {
+    for (const s of [meta('og:description'), meta('og:title'), meta('description')]) {
+      const m = s.match(/:\s*["“]([\s\S]{8,}?)["”]\s*\.?\s*$/);
+      if (m) return { caption: m[1].trim(), by: s.match(/(?:^|- )([A-Za-z0-9._]{2,30}) on /)?.[1] || '' };
+    }
+    return null;
+  };
 
   // Instagram renders captions via React after page load. We poll for up to 4 s.
   function getCaption() {
+    const m = fromMeta();
+    if (m) return m.caption;
     for (const s of ['[data-testid=post-comment-root] span', 'article h1', 'article span._aade', 'span._aade', 'div._a9zs h1', 'h1', '[class*="x193iq5w"]']) {
       const e = document.querySelector(s);
       if (e?.innerText?.trim().length > 10) return e.innerText.trim();
@@ -112,7 +136,8 @@ export function extractReel() {
       if (caption || Date.now() - start > 4000) {
         const url    = location.href.replace(/\/reel\//, '/reels/');
         const reelId = url.match(/\/reels?\/([A-Za-z0-9_-]+)/)?.[1] || '';
-        resolve({ url, caption, thumb: meta('og:image') || '', by: document.querySelector('a.x1i10hfl[href^="/"]')?.innerText?.trim() || '', reelId });
+        const by = fromMeta()?.by || document.querySelector('a.x1i10hfl[href^="/"]')?.innerText?.trim() || '';
+        resolve({ url, caption, thumb: meta('og:image') || '', by, reelId });
       } else setTimeout(attempt, 400);
     }
     attempt();
@@ -135,7 +160,7 @@ export async function saveReel(raw, c) {
     // Saved before without a caption (typical for a phone share). If this save brings the caption
     // (e.g. the extension on the open reel page), fill it in and analyse again.
     if (!hasRealCaption(prev.caption) && hasRealCaption(caption)) {
-      Object.assign(prev, { caption, thumb: r0.thumb || prev.thumb, by: r0.by || prev.by, pend: 1, nocap: 0, u: Date.now() });
+      Object.assign(prev, { caption, thumb: r0.thumb || prev.thumb, by: r0.by || prev.by, pend: 1, nocap: 0, capTry: 0, u: Date.now() });
       await saveReels(map);
       enrichReel(prev.id, c).catch(() => {});
       flushReels(c);
@@ -211,7 +236,7 @@ async function analyseByUrl(c, r) {
   for (const tools of [[{ type: 'url_context' }, { type: 'google_search' }], [{ type: 'url_context' }]]) {
     try {
       const a = await genUrl(c, PROMPT_URL_ONLY(r), tools);
-      return a && a.found !== false && a.title && a.summary ? a : null;
+      return a && a.found !== false && a.title && a.summary && !looksFailed(a) ? a : null;
     } catch (e) {
       if ([429, 401, 403].includes(e.status)) throw e;
     }
@@ -230,7 +255,7 @@ export async function enrichReel(id, c) {
     else {
       a = await analyseByUrl(c, r);
       // Hashtags alone still say what the reel is about.
-      if (!a && hasHashtags(r.caption)) a = await gen(c, PROMPT_WITH_CAPTION(r, r.caption), REEL_SCHEMA);
+      if (!a && hasHashtags(r.caption)) { a = await gen(c, PROMPT_WITH_CAPTION(r, r.caption), REEL_SCHEMA); if (looksFailed(a)) a = null; }
     }
   } catch (e) {
     if (![429, 401, 403].includes(e.status)) { r.pend = 0; map[id] = r; await saveReels(map); }
@@ -242,9 +267,8 @@ export async function enrichReel(id, c) {
   cur.u = Date.now();
   if (!a) {
     // Nothing readable: keep the reel (it's still in the Reels tab) and say how to fill it in. No guessing.
-    cur.nocap = 1;
-    cur.title = cur.by ? `Reel by @${cur.by}` : 'Instagram reel';
-    cur.summary = '';
+    // The desktop extension then reads the caption from Instagram itself (see reelread.js).
+    blank(cur);
   } else {
     cur.nocap = 0;
     cur.title         = clip(a.title || cur.title, 80);
@@ -264,9 +288,44 @@ export async function enrichReel(id, c) {
   return !!a;
 }
 
+function blank(r) {
+  Object.assign(r, { nocap: 1, title: r.by ? `Reel by @${r.by}` : 'Instagram reel', summary: '', points: [], entities: [], tags: [], reminder_date: '' });
+  if (!r.lk) r.category = 'random';
+}
+
+/** Reels analysed by older versions from an error message ("Unable to fetch…"): clear the fake
+ *  description and mark them as needing a caption. Returns how many were fixed. */
+export async function repairReels() {
+  const map = await getReels(), now = Date.now();
+  let n = 0;
+  for (const r of Object.values(map)) {
+    if (r.del || r.pend || r.nocap || hasRealCaption(r.caption) || !looksFailed(r)) continue;
+    blank(r);
+    r.u = now;
+    n++;
+  }
+  if (n) { await saveReels(map); flushReels(await getCfg()); }
+  return n;
+}
+
+/** Reels still waiting for their caption, which the desktop extension can read from Instagram.
+ *  Each is tried at most 3 times, 30 minutes apart (manual "Read from Instagram" ignores this). */
+export const needsCaption = (r, now = Date.now()) =>
+  !r.del && !r.pend && r.nocap && !hasRealCaption(r.caption) && (r.capTry || 0) < 3 && now - (r.capAt || 0) > 30 * 60e3;
+
+/** Record a failed caption read (local bookkeeping only; does not change u, so it doesn't sync). */
+export async function markCaptionTry(id) {
+  const map = await getReels();
+  if (!map[id]) return;
+  map[id].capTry = (map[id].capTry || 0) + 1;
+  map[id].capAt = Date.now();
+  await saveReels(map);
+}
+
 export async function retryReels() {
   const c = await getCfg();
   if (!c.gem) return 0;
+  await repairReels();
   const map = await getReels();
   let n = 0;
   for (const id in map) {

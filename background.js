@@ -7,6 +7,7 @@ import { sync } from './core/store.js';
 import { backfill } from './core/images.js';
 import { nightly } from './core/watch.js';
 import { extractReel, saveReel, retryReels, isReel } from './core/reels.js';
+import { readCaptions } from './core/reelread.js';
 
 const mark = (tabId, text, color) => {
   if (tabId == null) return;
@@ -89,4 +90,5 @@ X.alarms.onAlarm.addListener(async a => {
   await backfill().catch(() => {});
   await nightly().catch(() => {});
   await retryReels().catch(() => {});
+  await readCaptions().catch(() => {}); // reels shared from the phone with only a link
 });

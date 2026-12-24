@@ -1,6 +1,7 @@
 // Dashboard. Runs as the extension's full-tab page and as the mobile PWA (same code).
 import { X, esc, host, tc, clip, normUrl } from '../core/util.js';
-import { isReel } from '../core/reels.js';
+import { isReel, repairReels } from '../core/reels.js';
+import { readCaptions } from '../core/reelread.js';
 import { get, set, getCfg, saveCfg } from '../core/kv.js';
 import { S, tx, live, put, persist, push, sync } from '../core/store.js';
 import { index } from '../core/topics.js';
@@ -823,6 +824,8 @@ $('#reUndo').onclick = async () => {
       toast({ ok: 'Saved to Reels. Analysing…', dup: 'This reel is already saved', bad: 'Not a valid reel link' }[r.st] || 'Saved');
     } else { $('#fAdd').elements.u.value = shared; $('#dAdd').showModal(); }
   } else if (!c.gh || !c.gem) openSettings();
+  // Reels an older version 'analysed' from an error message get cleared; the extension then reads their captions.
+  repairReels().then(async n => { if (X?.runtime?.id) n += await readCaptions().catch(() => 0); if (n && st.view === 'reels') RV.render(); }).catch(() => {});
   // Reels saved as library links by older versions move to the Reels tab.
   moveReels(c).then(n => { if (n) { render(); if (st.view === 'reels') RV.render(); toast(`Moved ${n} Instagram ${n === 1 ? 'reel' : 'reels'} to the Reels tab`); } }).catch(() => {});
   doSync();

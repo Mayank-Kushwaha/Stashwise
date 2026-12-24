@@ -2,9 +2,11 @@
 import { esc, host, clip, normUrl } from '../core/util.js';
 import { getCfg } from '../core/kv.js';
 import * as BI from './badimg.js';
-import { saveReel, getReels, deleteReel, dueSoon, isReel, reanalyse, searchReels, REEL_CATS, setCategory, restoreCategories, deleteMany, restoreReels } from '../core/reels.js';
+import * as RR from '../core/reelread.js';
+import { saveReel, getReels, deleteReel, dueSoon, isReel, searchReels, REEL_CATS, setCategory, restoreCategories, deleteMany, restoreReels } from '../core/reels.js';
 
 const ic = n => `<svg><use href="#i-${n}"/></svg>`;
+const EXT = !!(globalThis.chrome?.runtime?.id || globalThis.browser?.runtime?.id) && !!(globalThis.chrome?.tabs || globalThis.browser?.tabs);
 const safe = u => /^https?:\/\//i.test(u) ? esc(u) : '#';
 const $ = s => document.querySelector(s);
 
@@ -50,7 +52,10 @@ function reelCard(r) {
       ${r.by ? `<p class="rby">@${esc(r.by)}</p>` : ''}
       ${r.summary ? `<p class="rsumm">${esc(r.summary)}</p>` : ''}
       ${r.points?.length ? `<ul class="rpts">${r.points.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
-      ${r.nocap && !r.pend ? `<p class="rnocap">Couldn't read this reel's caption.<button class="btn ghost sm" data-rre="${esc(r.id)}">Try again</button><button class="btn ghost sm" data-rcapt="${esc(r.id)}">Paste caption</button></p>` : ''}
+      ${r.nocap && !r.pend ? `<div class="rnocap"><p>Instagram only shared the link, so the caption still needs reading. ${EXT
+        ? 'Read it from Instagram here, or paste it.'
+        : 'Your desktop extension reads it on its next sync (every 5 minutes), or paste it here.'}</p>
+        <div class="rnb">${EXT ? `<button class="btn pri sm" data-rread="${esc(r.id)}">Read from Instagram</button>` : ''}<button class="btn ghost sm" data-rcapt="${esc(r.id)}">Paste caption</button></div></div>` : ''}
       ${r.caption ? `<details class="rcap"><summary>Caption</summary><p>${esc(clip(r.caption, 400))}</p></details>` : ''}
       ${r.entities?.length ? `<div class="ents">${r.entities.map(entityCard).join('')}</div>` : ''}
       ${r.tags?.length ? `<div class="tg">${r.tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
@@ -135,12 +140,17 @@ export function init(toast) {
   $('#reelCards').addEventListener('click', async e => {
     const del = e.target.closest('[data-rdel]');
     if (del) { if (!confirm('Delete this reel?')) return; await deleteReel(del.dataset.rdel); await render(); toast('Deleted'); return; }
-    const re = e.target.closest('[data-rre]');
-    if (re) {
-      toast('Analysing again…');
-      const ok = await reanalyse(re.dataset.rre).catch(() => false);
+    const rd = e.target.closest('[data-rread]');
+    if (rd) {
+      // The permission prompt must come straight from the click, before any await.
+      const ok = await RR.askRead().catch(() => false); // resolves true at once if already granted
+      if (!ok) return toast('Permission for instagram.com is needed to read the caption.');
+      rd.disabled = true;
+      toast('Reading the caption from Instagram…');
+      const n = await RR.readCaptions({ ids: [rd.dataset.rread] }).catch(() => 0);
       await render();
-      return toast(ok ? 'Reel analysed' : 'Still couldn\'t read it. Use Paste caption, or save it from the reel page with the extension.');
+      if (n) watchPending();
+      return toast(n ? 'Caption found. Analysing…' : 'Instagram didn\'t show the caption (the reel may be private). Use Paste caption.');
     }
     const cp = e.target.closest('[data-rcapt]');
     if (cp) {
