@@ -3,10 +3,10 @@ import { X, esc, host, tc, clip, normUrl } from '../core/util.js';
 import { isReel, repairReels } from '../core/reels.js';
 import { readCaptions } from '../core/reelread.js';
 import { get, set, getCfg, saveCfg } from '../core/kv.js';
-import { S, tx, live, put, persist, push, sync } from '../core/store.js';
+import { S, tx, live, vis, hidden, put, persist, push, sync } from '../core/store.js';
 import { index } from '../core/topics.js';
 import { kw, rrf } from '../core/search.js';
-import { saveUrl, edit, pin, remove, retry, ask, semantic, preview, applyMoves, moveReels, moveTo, removeMany, restore } from '../core/save.js';
+import { saveUrl, edit, pin, hide, remove, retry, ask, semantic, preview, applyMoves, moveReels, moveTo, removeMany, restore } from '../core/save.js';
 import * as G from '../core/gist.js';
 import { embed, gen } from '../core/ai.js';
 import * as IM from '../core/images.js';
@@ -20,7 +20,7 @@ const $ = s => document.querySelector(s);
 const st = { sec: '', top: '', q: '', fused: null, f: '', lim: 120, view: 'lib', synced: '', ptop: new Set() };
 const pkey = (s, p) => s + '\u001f' + p;
 const FILT = { pend: b => b.pend, watch: b => b.w, iss: b => b.w && (b.wv || b.wd) };
-const FLBL = { pend: 'Waiting for AI', watch: 'Watched addresses', iss: 'Address issues' };
+const FLBL = { pend: 'Waiting for AI', watch: 'Watched addresses', iss: 'Address issues', hid: 'Hidden cards' };
 let timer;
 
 /** Toast message. act = {label, fn} adds a button (e.g. Undo) and keeps the toast up longer. */
@@ -39,8 +39,9 @@ const busy = async (label, f) => { toast(label + '…'); try { const r = await f
 
 /* ---------- render ---------- */
 function items() {
-  let l = live();
-  if (st.f) l = l.filter(FILT[st.f]);
+  // Hidden cards appear only in the hidden view (st.f === 'hid', reached from Settings); everywhere else vis() skips them.
+  let l = st.f === 'hid' ? hidden() : vis();
+  if (st.f && st.f !== 'hid') l = l.filter(FILT[st.f]);
   else if (st.sec) l = l.filter(b => b.sec === st.sec && (!st.top || b.top === st.top));
   // Pinned first (most recently pinned on top), then newest. Search results keep relevance order.
   if (!st.q) return l.sort((a, b) => (b.pin || 0) - (a.pin || 0) || b.ts - a.ts);
@@ -57,7 +58,7 @@ st.collapsed = new Set((() => { try { return JSON.parse(LS.get('sw-col') || '[]'
 const saveCollapsed = () => LS.set('sw-col', JSON.stringify([...st.collapsed]));
 
 function side() {
-  const all = live(), { t } = index(all), secs = {};
+  const all = vis(), { t } = index(all), secs = {};
   for (const x of Object.values(t)) (secs[x.sec] ??= []).push(x);
   const n = k => all.filter(FILT[k]).length, pins = all.filter(b => b.pin).length;
   const on = (s, p) => st.sec === s && st.top === p && !st.f ? ' on' : '';
@@ -101,6 +102,7 @@ function topPin(x) {
   return `<button class="pinbtn" data-ptop="${esc(pkey(x.sec, x.top))}" aria-pressed="${on}" title="${on ? 'Unpin topic' : 'Pin topic to the top'}" aria-label="${on ? 'Unpin' : 'Pin'} ${esc(x.top)}">${ic('pin')}</button>`;
 }
 
+const hideBtn = b => `<button class="ib" data-hide="${b.id}" aria-pressed="${!!b.hid}" title="${b.hid ? 'Unhide: show this card everywhere again' : 'Hide: remove from every view (find it in Settings)'}" aria-label="${b.hid ? 'Unhide' : 'Hide'}">${ic(b.hid ? 'eye' : 'eyeoff')}</button>`;
 const pinBtn = b => `<button class="ib" data-pin="${b.id}" aria-pressed="${!!b.pin}" title="${b.pin ? 'Unpin' : 'Pin to top of its category'}" aria-label="${b.pin ? 'Unpin' : 'Pin'}">${ic('pin')}</button>`;
 // Images load straight from each site; no referrer is sent. Broken or tiny images are removed (see load/error listeners).
 const pic = (u, cls = '') => `<img${cls} src="${safe(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
@@ -128,7 +130,7 @@ ${wchip(b)}${selBox(b)}${banner(b, h)}
 ${b.d ? `<p class="d">${esc(b.d)}</p>` : ''}
 ${b.tags?.length ? `<div class="tg">${b.tags.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
 <div class="ft">${b.pend ? '<span class="chip">Waiting for AI</span>' : `<span class="cat">${esc(b.sec)} · ${esc(b.top)}</span>`}
-<div class="ca">${watchBtn(b)}${pinBtn(b)}<button class="ib" data-e="${b.id}" title="Edit" aria-label="Edit">${ic('edit')}</button><button class="ib del" data-x="${b.id}" title="Delete" aria-label="Delete">${ic('trash')}</button></div></div></article>`; };
+<div class="ca">${watchBtn(b)}${pinBtn(b)}${hideBtn(b)}<button class="ib" data-e="${b.id}" title="Edit" aria-label="Edit">${ic('edit')}</button><button class="ib del" data-x="${b.id}" title="Delete" aria-label="Delete">${ic('trash')}</button></div></div></article>`; };
 
 const empty = (icon, title, text) => `<div class="empty"><span class="badge">${ic(icon)}</span><h3>${esc(title)}</h3><p>${esc(text)}</p></div>`;
 
@@ -137,12 +139,14 @@ function list() {
   $('#vt').textContent = st.q ? `Results for “${st.q}”` : st.f ? FLBL[st.f] : st.top || st.sec || 'All sites';
   const n = `${l.length} ${l.length === 1 ? 'site' : 'sites'}`;
   $('#vs').textContent = [st.top && !st.q ? `${st.sec} · ${n}` : n, !st.q && !st.sec && !st.f && st.pins ? `${st.pins} pinned` : '', st.synced && `Synced ${st.synced}`].filter(Boolean).join(' · ');
-  const miss = st.imgOk === false && live().filter(b => b.img === undefined).length;
+  $('#hidBar').hidden = st.f !== 'hid';
+  const miss = st.imgOk === false && vis().filter(b => b.img === undefined).length;
   $('#imgBar').hidden = !miss;
   if (miss) $('#imgN').textContent = `${miss} ${miss === 1 ? 'site has' : 'sites have'} no preview yet.`;
   queueMicrotask(selUpdate); // "Select all N" follows the list on screen
   $('#cards').innerHTML = l.length
     ? `<div class="grid">${show.map(card).join('')}</div>${l.length > show.length ? '<div class="more"><button id="more" class="btn">Show more</button></div>' : ''}`
+    : st.f === 'hid' ? empty('eyeoff', 'No hidden cards', 'Use the hide button on any card. Hidden cards disappear everywhere and only show up here.')
     : st.q ? empty('search', 'No matches', 'Press Enter to also search by meaning.')
       : empty('book', 'Nothing saved yet', 'Click the toolbar icon on any page, press Alt+Shift+S, or use Add.');
 }
@@ -162,7 +166,7 @@ const libSel = {
   // Existing topics only, grouped by section (moving never creates a topic).
   targets() {
     const by = {};
-    for (const x of Object.values(index(live()).t)) (by[x.sec] ??= []).push(x);
+    for (const x of Object.values(index(vis()).t)) (by[x.sec] ??= []).push(x);
     return Object.keys(by).sort((a, b) => a === 'Unsorted' ? 1 : b === 'Unsorted' ? -1 : a.localeCompare(b))
       .flatMap(s => by[s].sort((a, b) => a.top.localeCompare(b.top)).map(x => ({ key: pkey(x.sec, x.top), label: x.top, group: x.sec, n: x.ids.length })));
   },
@@ -306,7 +310,7 @@ async function search(deep) {
     const c = await getCfg();
     if (c.gem) await busy('Searching by meaning', async () => {
       const sem = (await semantic(c, st.q, 30)).map(x => x[0]);
-      st.fused = rrf([kw(live(), st.q).map(b => b.id), sem]);
+      st.fused = rrf([kw(st.f === 'hid' ? hidden() : vis(), st.q).map(b => b.id), sem]);
     });
   }
   list();
@@ -347,10 +351,21 @@ async function openSettings() {
     ? `Your bookmarks are stored in <a href="https://gist.github.com/${esc(c.gist)}" target="_blank" rel="noopener">this secret Gist</a>. Nothing to set up here.`
     : 'Add a GitHub token above and press Save. Stashwise then creates a secret Gist named <i>AI Bookmark Vault data</i>, or finds the one you already have.';
   $('#info').textContent = `This device: ${S.dev} · ${live().length} sites · ${Object.keys(S.q).length} waiting for AI`;
+  const hn = hidden().length;
+  $('#hidN').textContent = hn ? `${hn} hidden ${hn === 1 ? 'card is' : 'cards are'} kept out of every view, search and Ask AI.` : 'Nothing is hidden. Use the eye button on a card to hide it.';
+  $('#showHid').disabled = !hn;
   $('#dSet').showModal();
 }
 
 const form = () => Object.fromEntries(new FormData($('#fSet')));
+
+/** Settings > Show hidden cards: a hidden-only view. Any sidebar click (or Back) leaves it, so hidden cards stay hidden by default. */
+function showHidden() {
+  $('#dSet').close('x'); // 'x' = not "Save": closing must not re-save the form
+  if (st.view !== 'lib') document.querySelector('[data-v=lib]').click();
+  st.f = 'hid'; st.sec = st.top = ''; st.q = ''; st.fused = null; $('#q').value = '';
+  nav(false); render(); $('main').scrollTop = 0;
+}
 
 /* ---------- events ---------- */
 document.addEventListener('click', e => {
@@ -364,6 +379,17 @@ document.addEventListener('click', e => {
       toast(on ? 'Pinned to the top of its category' : 'Unpinned');
     });
   }
+  else if (t.dataset.hide) {
+    const id = t.dataset.hide, on = !S.bm[id]?.hid;
+    hide(id, on).then(() => {
+      render();
+      document.querySelectorAll(`#ans [data-hide="${id}"]`).forEach(x => x.closest('.card')?.remove()); // Ask AI sources
+      toast(on ? 'Card hidden. Bring it back from Settings → Show hidden cards.' : 'Card is visible again',
+        on ? { label: 'Undo', fn: () => hide(id, false).then(render) } : undefined);
+    });
+  }
+  else if (t.dataset.act === 'hidX') { st.f = ''; render(); $('main').scrollTop = 0; }
+  else if (t.id === 'showHid') showHidden();
   else if (t.dataset.act === 're') { nav(false); $('#re').click(); }
   else if (t.dataset.act === 'getx') openGet();
   else if (t.dataset.act === 'img') enableImages();
@@ -391,7 +417,7 @@ document.addEventListener('click', e => {
     }
     // Collapse all / Expand all
     if (t.dataset.collapseall !== undefined) {
-      const { t: topics } = index(live()), secs = {};
+      const { t: topics } = index(vis()), secs = {};
       for (const x of Object.values(topics)) secs[x.sec] = true;
       if (t.dataset.collapseall === '1') Object.keys(secs).forEach(s => st.collapsed.add(s));
       else st.collapsed.clear();
@@ -615,6 +641,7 @@ $('#sf').onsubmit = e => { e.preventDefault(); $('#q').blur(); search(true); };
 $('#q').oninput = () => search(false);
 document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
   st.view = b.dataset.v;
+  if (st.view !== 'lib' && st.f === 'hid') { st.f = ''; render(); } // leaving the Library ends the hidden view
   document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b));
   $('#lib').hidden    = st.view !== 'lib';
   $('#ask').hidden    = st.view !== 'ask';

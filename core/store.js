@@ -18,6 +18,9 @@ function mergeReels(incoming, local) {
 
 export const S = { bm: {}, vec: {}, q: {}, mine: { bm: {}, vec: {}, dirty: null }, etag: null, ver: null, dev: null };
 export const live = () => Object.values(S.bm).filter(b => !b.del);
+/** What every normal view shows: live bookmarks minus the ones the user hid. */
+export const vis = () => Object.values(S.bm).filter(b => !b.del && !b.hid);
+export const hidden = () => Object.values(S.bm).filter(b => !b.del && b.hid);
 const model = c => `${c.emb}:${c.dim}`;
 
 /** Reload from storage only if another context (background/dashboard) changed it. */

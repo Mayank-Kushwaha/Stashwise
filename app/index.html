@@ -33,6 +33,7 @@
   <symbol id="i-film" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="2"/><path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 7h5M17 17h5"/></symbol>
   <symbol id="i-brief" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2M12 12v4M10 14h4"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-eyeoff" viewBox="0 0 24 24"><path d="M17.9 17.9A10.1 10.1 0 0 1 12 19C5.6 19 2 12 2 12a18.5 18.5 0 0 1 4.2-5.2M9.9 5.2A9.7 9.7 0 0 1 12 5c6.4 0 10 7 10 7a18.6 18.6 0 0 1-2.2 3.2M14.1 14.1a3 3 0 1 1-4.2-4.2M2 2l20 20"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
   <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 3h-3a2 2 0 0 0-2 2v3M3 21h3a2 2 0 0 0 2-2v-3M21 21h-3a2 2 0 0 1-2-2v-3"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
@@ -82,6 +83,7 @@
   <main>
     <section id="lib">
       <div class="vhead"><div><h1 id="vt">All sites</h1><p id="vs" class="sub"></p></div></div>
+      <div id="hidBar" class="note" hidden><svg><use href="#i-eyeoff"/></svg><span><b>Showing hidden cards only.</b> They are hidden everywhere else. Use the eye button on a card to unhide it.</span><button class="btn" data-act="hidX">Back to library</button></div>
       <div id="imgBar" class="note" hidden><svg><use href="#i-image"/></svg><span><b>Show site previews.</b> <span id="imgN"></span> The browser will ask once for permission to read pages you saved. No AI is used.</span>
         <button class="btn pri" data-act="img">Enable</button><button class="ib" data-act="imgX" aria-label="Dismiss"><svg><use href="#i-x"/></svg></button></div>
       <div id="cards"></div>
@@ -187,6 +189,12 @@
       </ol>
       <p class="hint">The Gist is "secret": it's not listed publicly, but anyone with its link can read it. Don't share the link.</p>
     </details>
+  </section>
+
+  <section class="key">
+    <div class="kh"><span class="step">4</span><div><b>Hidden cards</b><small>Stay saved and synced, but appear nowhere else</small></div></div>
+    <p class="hint" id="hidN"></p>
+    <div class="row tools"><button type="button" id="showHid" class="btn ghost"><svg><use href="#i-eye"/></svg>Show hidden cards</button></div>
   </section>
 
   <details class="adv"><summary>Advanced</summary>

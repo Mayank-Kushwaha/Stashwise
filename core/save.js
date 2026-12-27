@@ -1,7 +1,7 @@
 // Save pipeline: scrape -> store locally -> one Gemini call (title/desc/topic) -> one embedding -> sync.
 import { clip, host, normUrl, idOf, denied, imgSrc } from './util.js';
 import { getCfg } from './kv.js';
-import { S, tx, put, persist, push, live } from './store.js';
+import { S, tx, put, persist, push, live, vis } from './store.js';
 import { gen, genUrl, embed, docText, queryText, clean, SCHEMA, ASK, FIELDS } from './ai.js';
 import { enc, nearest } from './vec.js';
 import { index, place, reorg, TH } from './topics.js';
@@ -142,6 +142,15 @@ export const pin = (id, on) => tx(async () => {
   await persist();
 }).then(() => push().catch(() => {}));
 
+/** Hide/unhide. hid = time hidden (0 = visible). Hidden cards stay saved and synced but appear nowhere
+ *  except Settings > Show hidden cards. Keeps any queued AI analysis, like pin(). */
+export const hide = (id, on) => tx(async () => {
+  const cur = S.bm[id];
+  if (!cur || cur.del) return;
+  put({ ...cur, hid: on ? Date.now() : 0, u: Date.now() });
+  await persist();
+}).then(() => push().catch(() => {}));
+
 /** Move cards into an existing section/topic. Returns the undo list (pass it to applyMoves). */
 export const moveTo = (ids, sec, top) => tx(async () => {
   const now = Date.now(), undo = [];
@@ -188,7 +197,7 @@ export const remove = id => tx(async () => {
 /** Semantic search: ids of the closest bookmarks to a free-text query. */
 export async function semantic(c, q, k = 8, qa = false) {
   const v = await embed(c, queryText(q, qa));
-  return tx(() => nearest(v, S.vec, k, id => S.bm[id] && !S.bm[id].del));
+  return tx(() => nearest(v, S.vec, k, id => S.bm[id] && !S.bm[id].del && !S.bm[id].hid)); // hidden cards never reach search or Ask AI
 }
 
 /** Ask AI: answer only from the closest saved sites. Returns {a, ids}. */
@@ -204,7 +213,7 @@ export async function ask(c, q) {
 }
 
 /** Local (no AI) re-organize. preview(c) lists moves; applyMoves(moves) performs them and returns the undo list (same shape, pass it back to undo). */
-export const preview = c => tx(() => reorg(live(), S.vec, th(c))
+export const preview = c => tx(() => reorg(vis(), S.vec, th(c))
   .filter(m => { const b = S.bm[m.id]; return b.sec !== m.sec || b.top !== m.top; })
   .map(m => ({ ...m, from: `${S.bm[m.id].sec} / ${S.bm[m.id].top}`, t: S.bm[m.id].t })));
 

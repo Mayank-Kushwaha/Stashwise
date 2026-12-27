@@ -54,6 +54,7 @@ Raindrop.io on steroids: one click saves a page, and AI writes the title and des
 | **Ask AI** | "Which site has PDF tools?" retrieves your 8 closest bookmarks and answers only from them, linking the sources. If nothing matches, it says so. |
 | **Preview images** | Cards show the site's `og:image`, or its icon on a coloured placeholder. |
 | **Pin** | Keeps a card at the top of its category. |
+| **Hide** | The eye button on a card hides it from every view: library, sidebar counts, search, Ask AI and Re-organize. It stays saved and synced. The only way to see hidden cards is Settings → *Show hidden cards*, a hidden-only view with an unhide button on each card. |
 | **Address watch** | For sites that keep moving domains. A nightly check follows redirects and updates the address when the new site clearly matches, or asks you when it doesn't. |
 | **Sync** | A private Gist in your GitHub account. Each device writes its own files, so two devices saving at the same time never overwrite each other. |
 | **Web app (PWA)** | The same dashboard on any phone. Install it to the home screen, and on Android share links into it. |
