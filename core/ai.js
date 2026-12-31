@@ -8,12 +8,21 @@ const B = 'https://generativelanguage.googleapis.com/v1beta/';
 async function post(c, path, body) {
   if (!c.gem) throw Object.assign(new Error('No Gemini key'), { status: 401 });
   for (let i = 0; ; i++) {
-    const r = await fetch(B + path, {
-      method: 'POST',
-      // No Api-Revision header: Gemini's CORS preflight rejects it, which would break the PWA.
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.gem },
-      body: JSON.stringify(body),
-    });
+    let r;
+    try {
+      r = await fetch(B + path, {
+        method: 'POST',
+        // No Api-Revision header: Gemini's CORS preflight rejects it, which would break the PWA.
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.gem },
+        body: JSON.stringify(body),
+        // A call that never answers would leave its card "Analysing…" forever (and an extension
+        // service worker is stopped mid-request anyway). Page-reading calls get longer.
+        signal: AbortSignal.timeout(body.tools ? 60e3 : 40e3),
+      });
+    } catch (e) {
+      if (e.name === 'TimeoutError' || e.name === 'AbortError') throw Object.assign(new Error('Gemini took too long to answer'), { status: 408 });
+      throw Object.assign(new Error('No connection to Gemini'), { status: 0 });
+    }
     if (r.ok) return r.json();
     if ((r.status === 429 && i < 2) || (r.status >= 500 && i < 1)) { await sleep(1500 * 2 ** i); continue; }
     throw Object.assign(new Error('Gemini ' + r.status), { status: r.status });

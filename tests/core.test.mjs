@@ -183,3 +183,17 @@ test('imgSrc: never loads localhost/private images, asks for https, rejects non-
   assert.equal(imgSrc(''), '');
   assert.equal(imgSrc(undefined), '');
 });
+
+test('release notes: newest entry matches the extension version; entries are well formed and newest first', async () => {
+  const { readFileSync } = await import('node:fs');
+  const log = JSON.parse(readFileSync(new URL('../app/changelog.json', import.meta.url)));
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url)));
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
+  assert.equal(log[0].version, manifest.version, 'add a changelog entry when you bump manifest.json');
+  assert.equal(pkg.version, manifest.version, 'package.json and manifest.json versions match');
+  for (const e of log) {
+    assert.match(e.date, /^\d{4}-\d{2}-\d{2}$/);
+    assert.ok(Array.isArray(e.changes) && e.changes.length && e.changes.every(c => typeof c === 'string' && c.trim()));
+  }
+  assert.deepEqual(log.map(e => e.date), [...log.map(e => e.date)].sort().reverse());
+});

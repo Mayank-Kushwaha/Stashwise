@@ -31,6 +31,7 @@ async function saveTab(tab) {
       const data = result || {};
       const r = await saveReel(data, cfg);
       mark(tab.id, ...(RES[r.st] || ['!', '#dc2626']));
+      alive(() => retryReels()).catch(() => {}); // keep the worker up until the analysis is stored
     } else {
       const [{ result }] = await X.scripting.executeScript({ target: { tabId: tab.id }, func: extractPage });
       const r = await savePage(result, cfg);
@@ -84,11 +85,22 @@ let menusRegistered = false;
 X.alarms.onAlarm.addListener(async a => {
   if (!menusRegistered) { await registerMenus(); menusRegistered = true; }
   if (a.name !== 'sync') return;
-  await sync().catch(() => {});
-  await moveReels(await getCfg()).catch(() => {});
-  await retry().catch(() => {});
-  await backfill().catch(() => {});
-  await nightly().catch(() => {});
-  await retryReels().catch(() => {});
-  await readCaptions().catch(() => {}); // reels shared from the phone with only a link
+  await alive(async () => {
+    await sync().catch(() => {});
+    await moveReels(await getCfg()).catch(() => {});
+    // Reels first: they are what the user is waiting on after sharing from the phone.
+    await retryReels().catch(() => {});
+    await readCaptions().catch(() => {}); // reels shared from the phone with only a link
+    await retry().catch(() => {});
+    await backfill().catch(() => {});
+    await nightly().catch(() => {});
+  });
 });
+
+// Chrome stops an idle extension service worker after about 30 s, even in the middle of a fetch, so a
+// slow Gemini call never finished and its reel stayed "Analysing…". Calling any extension API resets
+// that timer, so tick one every 20 s while background work runs.
+async function alive(f) {
+  const t = setInterval(() => X.runtime.getPlatformInfo().catch(() => {}), 20e3);
+  try { return await f(); } finally { clearInterval(t); }
+}

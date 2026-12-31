@@ -1,6 +1,6 @@
 // Dashboard. Runs as the extension's full-tab page and as the mobile PWA (same code).
 import { X, esc, host, tc, clip, normUrl } from '../core/util.js';
-import { isReel, repairReels } from '../core/reels.js';
+import { isReel, repairReels, retryReels } from '../core/reels.js';
 import { readCaptions } from '../core/reelread.js';
 import { get, set, getCfg, saveCfg } from '../core/kv.js';
 import { S, tx, live, vis, hidden, put, persist, push, sync } from '../core/store.js';
@@ -13,6 +13,7 @@ import * as IM from '../core/images.js';
 import * as W from '../core/watch.js';
 import * as RV from './reels-view.js';
 import * as BI from './badimg.js';
+import * as V from './version.js';
 
 const $ = s => document.querySelector(s);
 // f = special sidebar filter: '' | pend (waiting for AI) | watch (watched) | iss (address issues)
@@ -282,6 +283,10 @@ $('#mvList').addEventListener('click', async e => {
 /* ---------- actions ---------- */
 /** Background syncs are silent (spinner only); a manual sync also confirms with a toast. */
 let syncing = false;
+const reelsRefresh = () => { if (st.view === 'reels') RV.render(); };
+/** Analyse pending reels in the background of this page (never blocks the UI). */
+const reelsTick = () => retryReels().then(n => n && reelsRefresh()).catch(() => {});
+
 async function doSync(manual) {
   const c = await getCfg();
   if (!c.gh) return manual && toast('Add a GitHub token in Settings to sync');
@@ -291,6 +296,7 @@ async function doSync(manual) {
   try {
     await sync();
     await retry();
+    reelsTick();
     st.synced = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     await tx(() => 0);
     render();
@@ -392,6 +398,7 @@ document.addEventListener('click', e => {
   else if (t.id === 'showHid') showHidden();
   else if (t.dataset.act === 're') { nav(false); $('#re').click(); }
   else if (t.dataset.act === 'getx') openGet();
+  else if (t.dataset.act === 'cl') openLog();
   else if (t.dataset.act === 'img') enableImages();
   else if (t.dataset.act === 'imgX') { st.imgOk = null; list(); }
   else if (t.closest('#ex')) doAsk(t.textContent);
@@ -483,12 +490,67 @@ function gxRender(br) {
   $('#gxNote').innerHTML = note;
 }
 function openGet() {
-  const v = X?.runtime?.getManifest?.().version;
-  $('#gxVer').textContent = v ? `You're running the extension, version ${v}. Download again to update.` : 'Always the latest version from GitHub';
+  const s = V.last();
+  $('#gxVer').textContent = V.isExt
+    ? (s?.outdated ? `A newer version is out: ${V.label(s.latest)}` : `Latest build: ${V.label(s?.latest) || 'checking…'}`)
+    : `Latest build: ${V.label(s?.mine) || 'always the newest version from GitHub'}`;
+  $('#gxState').innerHTML = !V.isExt ? 'You\'re using the web app, which always runs the latest version.'
+    : !s ? 'Checking for updates…'
+      : s.outdated ? `<b class="upwarn">Update available.</b> You have ${esc(V.label(s.mine))}; the latest is ${esc(V.label(s.latest))}. Download the zip and follow the steps under <i>Updating to a new version</i>.`
+        : !s.mine.sha ? `This is a development copy (${esc(V.label(s.mine))}), so it can't be compared with the published build.`
+          : !s.latest ? `You have ${esc(V.label(s.mine))}. Couldn't reach the website to check for a newer one.`
+            : `You have the latest version: ${esc(V.label(s.mine))}.`;
+  $('#gxUpd').open = !!s?.outdated;
   gxRender(detect());
   nav(false);
+  if ($('#dLog').open) $('#dLog').close();
   $('#dGet').showModal();
 }
+
+/* What's new + update check (the extension compares its own build with the one on the website) */
+const DAY = d => String(d || '').slice(0, 10);
+function logRender() {
+  const s = V.last(), mine = s?.mine;
+  $('#logMe').textContent = !s ? 'Checking for updates…'
+    : V.isExt ? (s.outdated ? `This extension: ${V.label(mine)}.` : !mine.sha ? `Development copy: ${V.label(mine)}.` : s.latest ? `This extension: ${V.label(mine)}, the latest version.` : `This extension: ${V.label(mine)}. Couldn't reach the website to check for updates.`)
+      : `Web app: ${V.label(mine) || 'latest version'}. The web app always runs the newest version.`;
+  $('#logUp').innerHTML = s?.outdated ? `<div class="upnew" role="status">
+    <p><b>A new version is available</b> (${esc(V.label(s.latest))}).</p>
+    <ol class="guide sm"><li>Download the new zip.</li><li>Extract it <b>into the same folder</b> as before, replacing the old files.</li><li>On the extensions page, click <b>reload ↻</b> on the Stashwise card.</li></ol>
+    <div class="row"><a class="btn pri sm" href="${V.ZIP_URL}" target="_blank" rel="noopener">${ic('dl')}Download stashwise.zip</a><a class="btn ghost sm" href="${V.APP_URL}" target="_blank" rel="noopener">Open the website</a></div></div>` : '';
+  const log = s?.log || [];
+  let marked = false;
+  $('#logList').innerHTML = log.length ? log.map(e => {
+    const isNew = s.outdated && mine.date && DAY(e.date) > DAY(mine.date);
+    const yours = V.isExt && !isNew && !marked && mine.version && (marked = true);
+    return `<section class="logent"><h3>${e.version ? `v${esc(e.version)}` : ''}<span>${esc(V.day(e.date))}</span>${isNew ? '<em class="chip new">New</em>' : yours ? '<em class="chip yours">Your version</em>' : ''}</h3>
+      <ul>${(e.changes || []).map(c => `<li>${esc(c)}</li>`).join('')}</ul></section>`;
+  }).join('') : '<p class="hint">No release notes found.</p>';
+}
+function openLog() {
+  nav(false);
+  logRender();
+  if (!$('#dLog').open) $('#dLog').showModal();
+  if (!V.last()) updCheck().then(logRender);
+}
+let lastCheck = 0;
+async function updCheck() {
+  lastCheck = Date.now();
+  const s = await V.check().catch(() => null);
+  if (!s) return;
+  document.querySelectorAll('.dot').forEach(d => { d.hidden = !s.outdated; });
+  const gx = $('#getx');
+  gx.classList.toggle('upd', s.outdated);
+  gx.querySelector('span').textContent = s.outdated ? 'Update available' : 'Get extension';
+  gx.title = s.outdated ? `A new version is out (${V.label(s.latest)}). Click for the update steps.` : 'Download the browser extension and install guide';
+  $('#cl').title = s.outdated ? 'What\'s new: a new version is available' : 'What\'s new: latest changes and your version';
+  // Say it once per new build, not on every visit.
+  if (s.outdated && LS.get('sw-upd-seen') !== s.latest.sha) {
+    LS.set('sw-upd-seen', s.latest.sha);
+    toast('A new version of Stashwise is available', { label: 'What\'s new', fn: openLog });
+  }
+}
+$('#cl').onclick = openLog;
 $('#getx').onclick = openGet;
 $('#gxTabs').addEventListener('click', e => { const b = e.target.closest('[data-b]'); if (b) gxRender(b.dataset.b); });
 $('#gxSteps').addEventListener('click', e => {
@@ -852,11 +914,14 @@ $('#reUndo').onclick = async () => {
     } else { $('#fAdd').elements.u.value = shared; $('#dAdd').showModal(); }
   } else if (!c.gh || !c.gem) openSettings();
   // Reels an older version 'analysed' from an error message get cleared; the extension then reads their captions.
-  repairReels().then(async n => { if (X?.runtime?.id) n += await readCaptions().catch(() => 0); if (n && st.view === 'reels') RV.render(); }).catch(() => {});
+  // Pending reels are analysed here too, not only by the extension's background: a phone share that was cut off
+  // (the app was closed straight after sharing) carries on the next time the app is opened.
+  repairReels().catch(() => 0).then(() => reelsTick()).then(() => X?.runtime?.id && readCaptions().then(n => n && reelsRefresh())).catch(() => {});
   // Reels saved as library links by older versions move to the Reels tab.
   moveReels(c).then(n => { if (n) { render(); if (st.view === 'reels') RV.render(); toast(`Moved ${n} Instagram ${n === 1 ? 'reel' : 'reels'} to the Reels tab`); } }).catch(() => {});
   doSync();
+  setTimeout(updCheck, 1500); // after the first paint; one small request to the website
   setInterval(() => document.visibilityState === 'visible' && doSync(), 5 * 60e3);
   let last = Date.now();
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - last > 60e3) { last = Date.now(); doSync(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') return; reelsTick(); if (Date.now() - lastCheck > 6 * 3600e3) updCheck(); if (Date.now() - last > 60e3) { last = Date.now(); doSync(); } });
 })();

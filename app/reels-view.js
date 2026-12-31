@@ -3,7 +3,7 @@ import { esc, host, clip, normUrl } from '../core/util.js';
 import { getCfg } from '../core/kv.js';
 import * as BI from './badimg.js';
 import * as RR from '../core/reelread.js';
-import { saveReel, getReels, deleteReel, dueSoon, isReel, searchReels, REEL_CATS, setCategory, restoreCategories, deleteMany, restoreReels } from '../core/reels.js';
+import { saveReel, getReels, deleteReel, dueSoon, isReel, searchReels, pendState, reanalyse, hasRealCaption as hasCap, REEL_CATS, setCategory, restoreCategories, deleteMany, restoreReels } from '../core/reels.js';
 
 const ic = n => `<svg><use href="#i-${n}"/></svg>`;
 const EXT = !!(globalThis.chrome?.runtime?.id || globalThis.browser?.runtime?.id) && !!(globalThis.chrome?.tabs || globalThis.browser?.tabs);
@@ -52,6 +52,9 @@ function reelCard(r) {
       ${r.by ? `<p class="rby">@${esc(r.by)}</p>` : ''}
       ${r.summary ? `<p class="rsumm">${esc(r.summary)}</p>` : ''}
       ${r.points?.length ? `<ul class="rpts">${r.points.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
+      ${r.pend ? (() => { const why = pendState(r); return why
+        ? `<div class="rnocap warn" role="status"><p>${esc(why)}</p><div class="rnb"><button class="btn pri sm" data-rre="${esc(r.id)}">Retry now</button>${hasCap(r.caption) ? '' : `<button class="btn ghost sm" data-rcapt="${esc(r.id)}">Paste caption</button>`}</div></div>`
+        : `<p class="rwork">${hasCap(r.caption) ? 'Writing the title and description…' : EXT ? 'Reading the caption from Instagram…' : 'Reading the reel…'}</p>`; })() : ''}
       ${r.nocap && !r.pend ? `<div class="rnocap"><p>Instagram only shared the link, so the caption still needs reading. ${EXT
         ? 'Read it from Instagram here, or paste it.'
         : 'Your desktop extension reads it on its next sync (every 5 minutes), or paste it here.'}</p>
@@ -140,6 +143,16 @@ export function init(toast) {
   $('#reelCards').addEventListener('click', async e => {
     const del = e.target.closest('[data-rdel]');
     if (del) { if (!confirm('Delete this reel?')) return; await deleteReel(del.dataset.rdel); await render(); toast('Deleted'); return; }
+    const re = e.target.closest('[data-rre]');
+    if (re) {
+      re.disabled = true;
+      toast('Analysing the reel…');
+      watchPending();
+      const ok = await reanalyse(re.dataset.rre).catch(() => false);
+      await render();
+      const r = (await getReels())[re.dataset.rre];
+      return toast(ok ? 'Reel analysed' : r?.err || (r?.nocap ? 'Couldn\'t read the caption. Use Paste caption.' : 'Done'));
+    }
     const rd = e.target.closest('[data-rread]');
     if (rd) {
       // The permission prompt must come straight from the click, before any await.

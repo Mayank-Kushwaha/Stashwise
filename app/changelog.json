@@ -1,0 +1,55 @@
+[
+  {
+    "version": "1.2.0",
+    "date": "2026-12-31",
+    "changes": [
+      "New: What's new panel in the top bar. The extension checks for a newer build and tells you when to download it again.",
+      "Get extension now shows your installed build and the latest one, with update steps.",
+      "Reels shared from the phone no longer stay on \"Analysing…\": interrupted analyses resume, slow Gemini calls time out, and the card shows the reason with Retry now and Paste caption.",
+      "The extension reads a phone-shared reel's caption from Instagram before asking Gemini, which is faster and works more often.",
+      "Reel cards no longer stretch into tall empty boxes."
+    ]
+  },
+  {
+    "version": "1.1.0",
+    "date": "2026-12-27",
+    "changes": [
+      "Hide cards: hidden cards disappear from every view. Settings → Show hidden cards brings them back."
+    ]
+  },
+  {
+    "version": "1.1.0",
+    "date": "2026-12-24",
+    "changes": [
+      "The extension reads captions of reels shared from the phone (needs permission for instagram.com).",
+      "An AI reply that only describes an error is no longer saved as a reel's description.",
+      "Preview images pointing at localhost or private addresses are never loaded; http images load as https."
+    ]
+  },
+  {
+    "version": "1.1.0",
+    "date": "2026-12-22",
+    "changes": [
+      "Light and dark theme toggle that follows your device until you choose.",
+      "Checkboxes on cards: select several, then move them to an existing topic or delete them, with Undo.",
+      "Pin topics to the top of the sidebar. The sidebar can be resized and remembers collapsed sections.",
+      "Phone-shared reels go to the Reels tab with a fuller description, key points and better tags. Reels are searchable.",
+      "Preview images that fail to load are remembered so they aren't requested on every visit."
+    ]
+  },
+  {
+    "version": "1.1.0",
+    "date": "2026-12-09",
+    "changes": [
+      "Collapsible sidebar sections with Collapse all / Expand all."
+    ]
+  },
+  {
+    "version": "1.1.0",
+    "date": "2026-12-06",
+    "changes": [
+      "Reels tab: save Instagram reels and let AI sort them into Jobs, Websites, Events, Movies and more.",
+      "Reels sync between devices through your Gist."
+    ]
+  }
+]

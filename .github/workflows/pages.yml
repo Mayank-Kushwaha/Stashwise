@@ -20,6 +20,11 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}app/
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Write build info (read by the app to tell an installed extension a newer build is out)
+        run: |
+          v=$(python3 -c "import json;print(json.load(open('manifest.json'))['version'])")
+          printf '{"version":"%s","sha":"%s","date":"%s"}\n' "$v" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > app/build.json
+          cat app/build.json
       - name: Stage web app
         run: |
           mkdir _site

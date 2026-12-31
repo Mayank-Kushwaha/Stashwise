@@ -9,6 +9,7 @@ const DEFAULT_AI = () => ({ title: 'Test', summary: 'A test reel.', points: [], 
 let aiReply = DEFAULT_AI;
 const aiCalls = [];
 let igPages = () => null;
+let aiStatus = 0;
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url), body = init.body ? JSON.parse(init.body) : null;
   const ok = j => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => j });
@@ -17,6 +18,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.includes('embedContent')) return ok({ embedding: { values: new Array(768).fill(0.1) } });
   if (u.includes('/interactions')) {
     if (aiFail) { aiFail--; return { ok: false, status: 429, headers: { get: () => null } }; }
+    if (aiStatus) return { ok: false, status: aiStatus, headers: { get: () => null } };
     aiCalls.push(body);
     return ok({ steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(aiReply(body)) }] }] });
   }
@@ -282,10 +284,57 @@ test('caption readers: apostrophes in preview tags, and the JSON format of newer
   globalThis.chrome.permissions = { contains: async () => true };
   igPages = u => u.includes('/reel/APOS00001') && !u.includes('embed') ? html : null;
   const r = await R.saveReel('https://www.instagram.com/reel/APOS00001/', c);
-  const { set } = await import('../core/kv.js'); const m = await R.getReels(); Object.assign(m[r.id], { nocap: 1, pend: 0 }); await set({ reels: m });
+  await R.enrichReel(r.id, c).catch(() => {});
+  // The analysis itself now reads the caption from Instagram before asking Gemini.
+  assert.equal((await R.getReels())[r.id].caption, "Don't skip the garlic, it's the whole dish");
+  const { set } = await import('../core/kv.js'); const m = await R.getReels(); Object.assign(m[r.id], { nocap: 1, pend: 0, caption: '' }); await set({ reels: m });
   assert.equal(await RR.readCaptions({ ids: [r.id] }), 1);
+  await R.enrichReel(r.id, c).catch(() => {});
   assert.equal((await R.getReels())[r.id].caption, "Don't skip the garlic, it's the whole dish");
   delete globalThis.chrome.permissions; igPages = igOld;
   const js = 'window.x = "{\\"owner\\":{\\"id\\":\\"1\\",\\"username\\":\\"tool.finds\\"},\\"edge_media_to_caption\\":{\\"edges\\":[{\\"node\\":{\\"text\\":\\"5 free AI tools \\\\u2014 save this\\\\nfor later\\"}}]}}"';
   assert.deepEqual(RR.fromEmbed(js), { caption: '5 free AI tools — save this\nfor later', by: 'tool.finds' });
+});
+
+test('a reel left "Analysing…" (app closed mid-analysis) is picked up again by retryReels', async () => {
+  const { set } = await import('../core/kv.js');
+  const m = await R.getReels();
+  m.stuck1 = { id: 'stuck1', url: 'https://instagram.com/reels/STUCK0001', reelId: 'STUCK0001', caption: 'Ten free websites for learning design, with links in bio', ts: Date.now() - 600e3, u: 1, pend: 1, ana: Date.now() - 600e3, tries: 1, category: 'random', title: 'Instagram reel', tags: [], entities: [] };
+  await set({ reels: m });
+  assert.ok(R.pendState(m.stuck1), 'shows "taking longer" with a Retry button');
+  await R.retryReels();
+  const x = (await R.getReels()).stuck1;
+  assert.equal(x.pend, 0);
+  assert.equal(x.title, 'Test');
+  assert.equal(x.tries, 0);
+});
+
+test('Gemini errors are shown on the card; key problems stay queued, other errors stop after 4 tries', async () => {
+  const { set } = await import('../core/kv.js');
+  const mk = id => ({ id, url: `https://instagram.com/reels/${id}`, reelId: id, caption: 'A real caption about cooking pasta at home quickly', ts: Date.now(), u: 1, pend: 1, category: 'random', title: 'Instagram reel', tags: [], entities: [] });
+  const m = await R.getReels(); m.KEYERR001 = mk('KEYERR001'); m.SRVERR001 = mk('SRVERR001'); await set({ reels: m });
+  aiStatus = 401;
+  await R.enrichReel('KEYERR001', c, true).catch(() => {});
+  let x = (await R.getReels()).KEYERR001;
+  assert.equal(x.pend, 1, 'still queued');
+  assert.match(R.pendState(x), /key/i);
+  aiStatus = 400;
+  for (let i = 0; i < 4; i++) await R.enrichReel('SRVERR001', c, true).catch(() => {});
+  x = (await R.getReels()).SRVERR001;
+  assert.equal(x.pend, 0, 'gave up after 4 tries');
+  assert.match(x.err, /Gemini 400/);
+  aiStatus = 0;
+  assert.equal(await R.reanalyse('SRVERR001'), true, 'Retry works once Gemini answers');
+  x = (await R.getReels()).SRVERR001;
+  assert.equal(x.err, undefined);
+  assert.equal(x.title, 'Test');
+  await R.reanalyse('KEYERR001');
+});
+
+test('a second analysis of the same reel in the same page joins the first (one Gemini call)', async () => {
+  const r = await R.saveReel({ url: 'https://www.instagram.com/reel/JOIN00001/', caption: 'How to make cold brew coffee at home in three steps' }, c);
+  aiCalls.length = 0;
+  const [a, b] = await Promise.all([R.enrichReel(r.id, c), R.enrichReel(r.id, c)]);
+  assert.equal(a, b);
+  assert.ok(aiCalls.length <= 1);
 });

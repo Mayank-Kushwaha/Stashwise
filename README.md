@@ -73,7 +73,7 @@ Raindrop.io on steroids: one click saves a page, and AI writes the title and des
 
 A warning that `background.scripts` requires manifest version 2 is expected. That key is there for Firefox, and Chromium ignores it.
 
-**Updating:** extract the new zip into the same folder, then click reload on the extension card. The browser ties your settings to the folder's location.
+**Updating:** the extension doesn't update itself. It checks the website for a newer build: when one is out, **What's new** in the top bar shows a dot and the **Get extension** button turns into **Update available**. Download the zip again, extract it into the same folder, then click reload on the extension card. The browser ties your settings to the folder's location. What changed in each version is listed under **What's new** (`app/changelog.json`).
 
 ### Firefox
 

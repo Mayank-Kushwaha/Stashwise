@@ -5,7 +5,7 @@
 //   2. if that has no caption, open the reel in a muted background tab and read it like a visit would.
 // The caption then goes through the normal reel analysis and syncs back to every device.
 import { X, sleep } from './util.js';
-import { getReels, saveReel, extractReel, needsCaption, markCaptionTry, reelUrl, isReel } from './reels.js';
+import { getReels, saveReel, extractReel, needsCaption, markCaptionTry, reelUrl, isReel, setCaptionReader } from './reels.js';
 import { getCfg } from './kv.js';
 
 export const IG = { origins: ['https://*.instagram.com/*'] };
@@ -112,3 +112,6 @@ export async function readCaptions({ ids, max = 3 } = {}) {
   } finally { busy = false; }
   return n;
 }
+
+// Before Gemini is asked to read a phone-shared link, try Instagram's own page (fast, no tab, no login).
+setCaptionReader(async r => (await canRead()) ? viaFetch(r.url) : null);

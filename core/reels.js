@@ -160,7 +160,7 @@ export async function saveReel(raw, c) {
     // Saved before without a caption (typical for a phone share). If this save brings the caption
     // (e.g. the extension on the open reel page), fill it in and analyse again.
     if (!hasRealCaption(prev.caption) && hasRealCaption(caption)) {
-      Object.assign(prev, { caption, thumb: r0.thumb || prev.thumb, by: r0.by || prev.by, pend: 1, nocap: 0, capTry: 0, u: Date.now() });
+      Object.assign(prev, { caption, thumb: r0.thumb || prev.thumb, by: r0.by || prev.by, pend: 1, nocap: 0, capTry: 0, ana: 0, tries: 0, err: undefined, u: Date.now() });
       await saveReels(map);
       enrichReel(prev.id, c).catch(() => {});
       flushReels(c);
@@ -244,50 +244,101 @@ async function analyseByUrl(c, r) {
   return null;
 }
 
-export async function enrichReel(id, c) {
-  if (!c.gem) return false;
+// The extension registers a fast caption reader (Instagram's own page, see reelread.js) that runs before
+// Gemini is asked to read the link. Gemini can't open Instagram, so without it a phone share has no text.
+let captionReader = null;
+export const setCaptionReader = f => { captionReader = f; };
+
+const LOCK = 90e3;     // another tab or the background is analysing this reel right now
+const MAX_TRIES = 4;   // then stop retrying by itself and show the error with a Retry button
+const ERRS = {
+  401: 'Gemini rejected the key. Check it in Settings.',
+  403: 'This Gemini key is not allowed to use the API. Check it in Settings.',
+  429: 'Gemini\'s free limit is used up for now. It retries by itself.',
+  408: 'Gemini took too long to answer.',
+  0: 'No connection to Gemini.',
+};
+const errText = e => ERRS[e?.status] ?? `Analysis failed${e?.status ? ` (Gemini ${e.status})` : ''}.`;
+
+/** Write fields to one reel without clobbering changes made to other reels meanwhile. */
+async function patch(id, f) {
   const map = await getReels();
-  const r   = map[id];
-  if (!r || !r.pend) return false;
-  let a = null;
+  if (!map[id] || map[id].del) return null;
+  f(map[id]);
+  await saveReels(map);
+  return map[id];
+}
+
+const inflight = new Map(); // id -> running analysis in this page or worker
+/** Analyse one pending reel. force = ignore the lock and the retry limit (the user pressed Retry).
+ *  A second call for the same reel while one runs here gets the same result instead of a second Gemini call. */
+export function enrichReel(id, c, force = false) {
+  if (inflight.has(id)) return inflight.get(id);
+  const p = analyse(id, c, force).finally(() => inflight.delete(id));
+  inflight.set(id, p);
+  return p;
+}
+
+async function analyse(id, c, force) {
+  if (!c.gem) { await patch(id, r => { if (r.pend) r.err = 'Add your Gemini key in Settings to analyse reels.'; }); return false; }
+  let go = false;
+  const r = await patch(id, x => {
+    if (!x.pend || (!force && (Date.now() - (x.ana || 0) < LOCK || (x.tries || 0) >= MAX_TRIES))) return;
+    x.ana = Date.now();
+    x.tries = (x.tries || 0) + 1;
+    go = true;
+  });
+  if (!go) return false;
+  let a = null, cap = r.caption, extra = {};
   try {
-    if (hasRealCaption(r.caption)) a = await gen(c, PROMPT_WITH_CAPTION(r, r.caption), REEL_SCHEMA);
+    if (!hasRealCaption(cap) && captionReader) {
+      const got = await captionReader(r).catch(() => null);
+      if (got?.caption && hasRealCaption(got.caption)) {
+        cap = clip(got.caption, 2000);
+        extra = { caption: cap, by: got.by || r.by, thumb: got.thumb || r.thumb, nocap: 0 };
+      }
+    }
+    if (hasRealCaption(cap)) a = await gen(c, PROMPT_WITH_CAPTION({ ...r, ...extra }, cap), REEL_SCHEMA);
     else {
       a = await analyseByUrl(c, r);
       // Hashtags alone still say what the reel is about.
-      if (!a && hasHashtags(r.caption)) { a = await gen(c, PROMPT_WITH_CAPTION(r, r.caption), REEL_SCHEMA); if (looksFailed(a)) a = null; }
+      if (!a && hasHashtags(cap)) { a = await gen(c, PROMPT_WITH_CAPTION(r, cap), REEL_SCHEMA); if (looksFailed(a)) a = null; }
     }
+    if (a && looksFailed(a)) a = null;
   } catch (e) {
-    if (![429, 401, 403].includes(e.status)) { r.pend = 0; map[id] = r; await saveReels(map); }
+    const out = await patch(id, x => {
+      Object.assign(x, extra);
+      x.ana = 0; x.err = errText(e);
+      // Rate limits and key problems keep the reel queued; anything else stops after MAX_TRIES.
+      if (![429, 401, 403].includes(e.status) && (x.tries || 0) >= MAX_TRIES) { x.pend = 0; if (!hasRealCaption(x.caption)) blank(x); }
+    });
+    if (out) flushReels(c);
     throw e;
   }
-  const cur = (await getReels())[id];
-  if (!cur || cur.del) return false;
-  cur.pend = 0;
-  cur.u = Date.now();
-  if (!a) {
-    // Nothing readable: keep the reel (it's still in the Reels tab) and say how to fill it in. No guessing.
-    // The desktop extension then reads the caption from Instagram itself (see reelread.js).
-    blank(cur);
-  } else {
-    cur.nocap = 0;
-    cur.title         = clip(a.title || cur.title, 80);
-    cur.summary       = clip(a.summary || '', 500);
-    cur.points        = (Array.isArray(a.points) ? a.points : []).map(p => clip(p, 120)).filter(Boolean).slice(0, 5);
+  const cur = await patch(id, x => {
+    Object.assign(x, extra);
+    delete x.err; x.ana = 0; x.tries = 0;
+    x.pend = 0;
+    x.u = Date.now();
+    if (!a) {
+      // Nothing readable: keep the reel (it's still in the Reels tab) and say how to fill it in. No guessing.
+      blank(x);
+      return;
+    }
+    x.nocap = 0;
+    x.title         = clip(a.title || x.title, 80);
+    x.summary       = clip(a.summary || '', 500);
+    x.points        = (Array.isArray(a.points) ? a.points : []).map(p => clip(p, 120)).filter(Boolean).slice(0, 5);
     // lk = the user chose a category while the reel was waiting for AI: keep it.
-    if (!cur.lk) cur.category = CATS.includes(a.category) ? a.category : 'random';
-    delete cur.lk;
-    cur.entities      = (Array.isArray(a.entities) ? a.entities : []).filter(e => e?.name).slice(0, 15).map(e => ({ name: clip(e.name, 60), type: clip(e.type || 'website', 20).toLowerCase(), url_hint: clip(e.url_hint || '', 200), note: clip(e.note || '', 180) }));
-    cur.tags          = cleanTags(a.tags);
-    cur.reminder_date = a.reminder_date?.match(/^\d{4}-\d{2}-\d{2}$/) ? a.reminder_date : '';
-  }
-  const m2 = await getReels();
-  m2[id] = cur;
-  await saveReels(m2);
-  flushReels(c);
-  return !!a;
+    if (!x.lk) x.category = CATS.includes(a.category) ? a.category : 'random';
+    delete x.lk;
+    x.entities      = (Array.isArray(a.entities) ? a.entities : []).filter(e => e?.name).slice(0, 15).map(e => ({ name: clip(e.name, 60), type: clip(e.type || 'website', 20).toLowerCase(), url_hint: clip(e.url_hint || '', 200), note: clip(e.note || '', 180) }));
+    x.tags          = cleanTags(a.tags);
+    x.reminder_date = a.reminder_date?.match(/^\d{4}-\d{2}-\d{2}$/) ? a.reminder_date : '';
+  });
+  if (cur) flushReels(c);
+  return !!(cur && a);
 }
-
 function blank(r) {
   Object.assign(r, { nocap: 1, title: r.by ? `Reel by @${r.by}` : 'Instagram reel', summary: '', points: [], entities: [], tags: [], reminder_date: '' });
   if (!r.lk) r.category = 'random';
@@ -322,28 +373,36 @@ export async function markCaptionTry(id) {
   await saveReels(map);
 }
 
-export async function retryReels() {
-  const c = await getCfg();
-  if (!c.gem) return 0;
-  await repairReels();
-  const map = await getReels();
-  let n = 0;
-  for (const id in map) {
-    if (map[id].pend) try { if (await enrichReel(id, c)) n++; } catch (e) { if ([429, 401, 403].includes(e.status)) break; }
-  }
-  return n;
+let retrying = null;
+/** Analyse every pending reel (one at a time; a second call while running joins the first). */
+export function retryReels() {
+  return retrying ??= (async () => {
+    const c = await getCfg();
+    if (!c.gem) return 0;
+    await repairReels();
+    let n = 0;
+    for (const id of Object.keys(await getReels())) {
+      try { if (await enrichReel(id, c)) n++; } catch (e) { if ([429, 401, 403].includes(e.status)) break; }
+    }
+    return n;
+  })().finally(() => { retrying = null; });
 }
 
-/** Re-run AI analysis on one reel (e.g. after the first attempt couldn't read it). */
+/** Re-run AI analysis on one reel now (the Retry button). */
 export async function reanalyse(id) {
   const c = await getCfg();
-  const map = await getReels();
-  if (!map[id] || map[id].del) return false;
-  map[id].pend = 1;
-  await saveReels(map);
-  return enrichReel(id, c);
+  const r = await patch(id, x => { x.pend = 1; x.ana = 0; delete x.err; });
+  if (!r) return false;
+  return enrichReel(id, c, true);
 }
 
+/** Card state for a pending reel: '' (working on it), or a message to show with a Retry button. */
+export function pendState(r, now = Date.now()) {
+  if (!r.pend) return '';
+  if (r.err) return r.err;
+  if (now - (r.ana || r.ts || now) > 3 * 60e3) return 'This is taking longer than expected.';
+  return '';
+}
 // ---- Search (local, no AI) -------------------------------------------------
 /** Keyword search over reels: every word must match somewhere; title and tags rank higher. */
 export function searchReels(list, q) {

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Stashwise",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Your stash, but smarter. One-click save with AI titles, descriptions and topics, semantic search and Ask AI. Synced through your own GitHub Gist.",
   "homepage_url": "https://github.com/Mayank-Kushwaha/Stashwise",
   "permissions": ["activeTab", "scripting", "storage", "alarms", "contextMenus"],
